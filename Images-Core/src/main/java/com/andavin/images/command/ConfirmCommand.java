@@ -52,6 +52,7 @@ final class ConfirmCommand extends BaseCommand {
             return;
         }
 
+        // re-validate: the source file or matching images may have changed during the TTL window
         if (!ReplaceCommand.verifyFileExists(player, pending.getNewName())) {
             return;
         }

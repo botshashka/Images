@@ -37,8 +37,10 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import com.andavin.images.command.history.ReplaceHistory;
 import org.bukkit.event.player.PlayerAnimationEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -113,17 +115,20 @@ final class UpdateCommand extends BaseCommand implements Listener {
     public void tabComplete(CommandSender sender, String[] args, List<String> completions) {
 
         if (args.length == 1) {
+            completePlacedImageNames(args[0], completions);
+        }
+    }
 
-            Set<String> names = new LinkedHashSet<>();
-            for (CustomImage image : Images.getMatchingImages(img -> true)) {
-                names.add(image.getImageName());
-            }
+    static void completePlacedImageNames(String prefix, List<String> out) {
 
-            for (String name : names) {
+        Set<String> names = new LinkedHashSet<>();
+        for (CustomImage image : Images.getMatchingImages(img -> true)) {
+            names.add(image.getImageName());
+        }
 
-                if (StringUtils.startsWithIgnoreCase(name, args[0])) {
-                    completions.add(name.replace(' ', '_'));
-                }
+        for (String name : names) {
+            if (StringUtils.startsWithIgnoreCase(name, prefix)) {
+                out.add(name.replace(' ', '_'));
             }
         }
     }
@@ -184,6 +189,13 @@ final class UpdateCommand extends BaseCommand implements Listener {
         if (MinecraftVersion.lessThan(v1_15)) {
             this.cancel(event.getPlayer());
         }
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        UUID id = event.getPlayer().getUniqueId();
+        this.updating.remove(id);
+        ReplaceHistory.clear(id);
     }
 
     private boolean cancel(Player player) {

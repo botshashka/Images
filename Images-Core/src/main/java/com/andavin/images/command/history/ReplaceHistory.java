@@ -55,38 +55,17 @@ public final class ReplaceHistory {
      * redo stack — standard editor semantics: a new edit invalidates redo.
      */
     public static synchronized void recordTransaction(Player player, List<Snapshot> snapshots) {
-
-        if (snapshots == null || snapshots.isEmpty()) {
-            return;
+        if (push(UNDO, player.getUniqueId(), snapshots)) {
+            REDO.remove(player.getUniqueId());
         }
-
-        push(UNDO, player.getUniqueId(), new Transaction(snapshots));
-        REDO.remove(player.getUniqueId());
     }
 
-    /**
-     * Push a transaction directly onto the redo stack (used by {@code undo}).
-     */
     public static synchronized void pushRedo(Player player, List<Snapshot> snapshots) {
-
-        if (snapshots == null || snapshots.isEmpty()) {
-            return;
-        }
-
-        push(REDO, player.getUniqueId(), new Transaction(snapshots));
+        push(REDO, player.getUniqueId(), snapshots);
     }
 
-    /**
-     * Push a transaction directly onto the undo stack without clearing redo
-     * (used by {@code redo} so the inverse operation can be undone again).
-     */
     public static synchronized void pushUndo(Player player, List<Snapshot> snapshots) {
-
-        if (snapshots == null || snapshots.isEmpty()) {
-            return;
-        }
-
-        push(UNDO, player.getUniqueId(), new Transaction(snapshots));
+        push(UNDO, player.getUniqueId(), snapshots);
     }
 
     public static synchronized Transaction popUndo(Player player) {
@@ -99,14 +78,14 @@ public final class ReplaceHistory {
         return stack == null ? null : stack.pollLast();
     }
 
-    public static synchronized int peekUndoSize(Player player) {
-        Deque<Transaction> stack = UNDO.get(player.getUniqueId());
-        return stack == null ? 0 : stack.size();
-    }
-
-    public static synchronized int peekRedoSize(Player player) {
-        Deque<Transaction> stack = REDO.get(player.getUniqueId());
-        return stack == null ? 0 : stack.size();
+    /**
+     * Drop all per-player state for the given player. Called on quit so the
+     * static maps don't grow unbounded as players cycle through the server.
+     */
+    public static synchronized void clear(UUID id) {
+        UNDO.remove(id);
+        REDO.remove(id);
+        PENDING.remove(id);
     }
 
     /**
@@ -136,7 +115,11 @@ public final class ReplaceHistory {
         return pending;
     }
 
-    private static void push(Map<UUID, Deque<Transaction>> stacks, UUID id, Transaction tx) {
+    private static boolean push(Map<UUID, Deque<Transaction>> stacks, UUID id, List<Snapshot> snapshots) {
+
+        if (snapshots == null || snapshots.isEmpty()) {
+            return false;
+        }
 
         Deque<Transaction> stack = stacks.get(id);
         if (stack == null) {
@@ -144,10 +127,12 @@ public final class ReplaceHistory {
             stacks.put(id, stack);
         }
 
-        stack.addLast(tx);
+        stack.addLast(new Transaction(snapshots));
         while (stack.size() > CAPACITY) {
             stack.pollFirst();
         }
+
+        return true;
     }
 
     /**
@@ -192,9 +177,6 @@ public final class ReplaceHistory {
         }
     }
 
-    /**
-     * A bulk replace awaiting {@code /image confirm}.
-     */
     public static final class PendingReplace {
 
         private final String oldName;
@@ -213,10 +195,6 @@ public final class ReplaceHistory {
 
         public String getNewName() {
             return this.newName;
-        }
-
-        public long getTimestamp() {
-            return this.timestamp;
         }
     }
 }

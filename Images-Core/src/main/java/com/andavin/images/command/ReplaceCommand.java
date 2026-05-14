@@ -39,15 +39,14 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerAnimationEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 import static com.andavin.util.MinecraftVersion.v1_15;
@@ -141,13 +140,14 @@ final class ReplaceCommand extends BaseCommand implements Listener {
 
     static boolean verifyFileExists(Player player, String name) {
 
+        File file;
         try {
-            File file = Images.findImageFile(name);
-            if (file == null || !file.isFile()) {
-                player.sendMessage("§cSource file not found§f " + name);
-                return false;
-            }
+            file = Images.findImageFile(name);
         } catch (IllegalArgumentException e) {
+            file = null;
+        }
+
+        if (file == null || !file.isFile()) {
             player.sendMessage("§cSource file not found§f " + name);
             return false;
         }
@@ -159,18 +159,7 @@ final class ReplaceCommand extends BaseCommand implements Listener {
     public void tabComplete(CommandSender sender, String[] args, List<String> completions) {
 
         if (args.length == 1) {
-
-            Set<String> names = new LinkedHashSet<>();
-            for (CustomImage image : Images.getMatchingImages(img -> true)) {
-                names.add(image.getImageName());
-            }
-
-            for (String name : names) {
-
-                if (StringUtils.startsWithIgnoreCase(name, args[0])) {
-                    completions.add(name.replace(' ', '_'));
-                }
-            }
+            UpdateCommand.completePlacedImageNames(args[0], completions);
         } else if (args.length == 2) {
 
             Images.getImageFiles().forEach(file -> {
@@ -251,6 +240,13 @@ final class ReplaceCommand extends BaseCommand implements Listener {
         if (MinecraftVersion.lessThan(v1_15)) {
             this.cancel(event.getPlayer());
         }
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        UUID id = event.getPlayer().getUniqueId();
+        this.replacing.remove(id);
+        ReplaceHistory.clear(id);
     }
 
     private boolean cancel(Player player) {

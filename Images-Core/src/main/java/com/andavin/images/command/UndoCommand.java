@@ -32,7 +32,10 @@ import com.andavin.util.Scheduler;
 import org.bukkit.entity.Player;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * @since 2026
@@ -71,6 +74,9 @@ final class UndoCommand extends BaseCommand {
      */
     static void applyInverse(Player player, List<Snapshot> snapshots, boolean toRedo) {
 
+        Set<CustomImage> tracked = Collections.newSetFromMap(new IdentityHashMap<>());
+        tracked.addAll(Images.getMatchingImages(img -> true));
+
         int success = 0;
         int failed = 0;
         int skipped = 0;
@@ -78,7 +84,7 @@ final class UndoCommand extends BaseCommand {
         for (Snapshot snapshot : snapshots) {
 
             CustomImage image = snapshot.getImage();
-            if (!isStillTracked(image)) {
+            if (!tracked.contains(image)) {
                 skipped++;
                 continue;
             }
@@ -114,9 +120,5 @@ final class UndoCommand extends BaseCommand {
             summary.append("§7, §e").append(skipped).append("§7 skipped (deleted)");
         }
         player.sendMessage(summary.toString());
-    }
-
-    private static boolean isStillTracked(CustomImage image) {
-        return !Images.getMatchingImages(img -> img == image).isEmpty();
     }
 }
