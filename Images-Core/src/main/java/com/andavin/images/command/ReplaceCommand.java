@@ -25,6 +25,8 @@ package com.andavin.images.command;
 
 import com.andavin.images.Images;
 import com.andavin.images.PacketListener.InteractType;
+import com.andavin.images.command.history.ReplaceHistory;
+import com.andavin.images.command.history.ReplaceHistory.Snapshot;
 import com.andavin.images.image.CustomImage;
 import com.andavin.util.ActionBarUtil;
 import com.andavin.util.MinecraftVersion;
@@ -39,6 +41,8 @@ import org.bukkit.event.player.PlayerAnimationEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -53,6 +57,8 @@ import static com.andavin.util.MinecraftVersion.v1_15;
  * @author Andavin
  */
 final class ReplaceCommand extends BaseCommand implements Listener {
+
+    static final int CONFIRM_THRESHOLD = 5;
 
     private final Map<UUID, String> replacing = new HashMap<>();
 
@@ -87,11 +93,29 @@ final class ReplaceCommand extends BaseCommand implements Listener {
             return;
         }
 
+        if (matches.size() > CONFIRM_THRESHOLD) {
+            ReplaceHistory.setPending(player, oldName, newName);
+            player.sendMessage("§eThis will affect §f" + matches.size() + "§e signs. " +
+                    "Run §f/image confirm§e within 30 seconds to proceed.");
+            return;
+        }
+
+        executeReplace(player, newName, matches);
+    }
+
+    /**
+     * Run the by-name replace loop and record a transaction so the change can
+     * be undone. Visible to {@link ConfirmCommand} so the confirm path reuses
+     * exactly the same execution as a direct under-threshold replace.
+     */
+    static void executeReplace(Player player, String newName, List<CustomImage> matches) {
+
         player.sendMessage("§eReplacing §f" + matches.size() + "§e image(s)...");
         Scheduler.async(() -> {
 
             int success = 0;
             int failed = 0;
+            List<Snapshot> snapshots = new ArrayList<>();
             for (CustomImage image : matches) {
 
                 if (!UpdateCommand.hasModifyPermission(player, image)) {
@@ -99,16 +123,36 @@ final class ReplaceCommand extends BaseCommand implements Listener {
                     continue;
                 }
 
+                String previousName = image.getImageName();
                 if (UpdateCommand.refreshImage(player, image, newName)) {
+                    snapshots.add(new Snapshot(image, previousName));
                     success++;
                 } else {
                     failed++;
                 }
             }
 
+            ReplaceHistory.recordTransaction(player, snapshots);
+
             player.sendMessage("§aReplaced §f" + success + "§a image(s)" +
                     (failed > 0 ? "§7, §c" + failed + "§7 failed" : ""));
         });
+    }
+
+    static boolean verifyFileExists(Player player, String name) {
+
+        try {
+            File file = Images.findImageFile(name);
+            if (file == null || !file.isFile()) {
+                player.sendMessage("§cSource file not found§f " + name);
+                return false;
+            }
+        } catch (IllegalArgumentException e) {
+            player.sendMessage("§cSource file not found§f " + name);
+            return false;
+        }
+
+        return true;
     }
 
     @Override
@@ -175,7 +219,14 @@ final class ReplaceCommand extends BaseCommand implements Listener {
                 return;
             }
 
-            Scheduler.async(() -> UpdateCommand.refreshImage(clicker, image, pendingName));
+            String previousName = image.getImageName();
+            Scheduler.async(() -> {
+
+                if (UpdateCommand.refreshImage(clicker, image, pendingName)) {
+                    ReplaceHistory.recordTransaction(clicker,
+                            Collections.singletonList(new Snapshot(image, previousName)));
+                }
+            });
         });
     }
 
@@ -210,21 +261,5 @@ final class ReplaceCommand extends BaseCommand implements Listener {
         }
 
         return false;
-    }
-
-    private static boolean verifyFileExists(Player player, String name) {
-
-        try {
-            File file = Images.findImageFile(name);
-            if (file == null || !file.isFile()) {
-                player.sendMessage("§cSource file not found§f " + name);
-                return false;
-            }
-        } catch (IllegalArgumentException e) {
-            player.sendMessage("§cSource file not found§f " + name);
-            return false;
-        }
-
-        return true;
     }
 }
