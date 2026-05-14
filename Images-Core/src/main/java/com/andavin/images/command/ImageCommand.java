@@ -41,9 +41,11 @@ public class ImageCommand extends BaseCommand {
         super("image", "images.command.manage");
         this.setAliases("customimage", "images", "img");
         this.setDesc("Manage custom images.");
-        this.setUsage("/image [create|delete|list|import|transfer]");
+        this.setUsage("/image [create|delete|update|replace|list|import|transfer]");
         this.addChild(new CreateCommand());
         this.addChild(new DeleteCommand());
+        this.addChild(new UpdateCommand());
+        this.addChild(new ReplaceCommand());
         this.addChild(new ListCommand());
         this.addChild(new ImportCommand());
         this.addChild(new TransferCommand());

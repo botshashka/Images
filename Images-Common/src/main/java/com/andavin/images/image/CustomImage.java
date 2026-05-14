@@ -58,7 +58,7 @@ public class CustomImage implements Serializable {
     private transient Location location;
 
     private final UUID creator;
-    private final String imageName;
+    private String imageName;
     private final BlockFace direction;
     private final Map<Integer, CustomImageSection> sections = new HashMap<>();
 
@@ -113,6 +113,27 @@ public class CustomImage implements Serializable {
      */
     public String getImageName() {
         return imageName;
+    }
+
+    /**
+     * Set the name of the image file this image is sourced from.
+     *
+     * @param imageName The new image name.
+     */
+    public void setImageName(String imageName) {
+        this.imageName = imageName;
+    }
+
+    /**
+     * Re-render this image from the given {@link BufferedImage},
+     * destroying existing sections and rebuilding them at the
+     * same location and direction. Players who currently see the
+     * image are re-shown the new rendering.
+     *
+     * @param image The new image content to render.
+     */
+    public void rerender(BufferedImage image) {
+        this.update(image);
     }
 
     /**

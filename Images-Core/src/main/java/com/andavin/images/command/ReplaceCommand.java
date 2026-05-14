@@ -1,0 +1,230 @@
+/*
+ * MIT License
+ *
+ * Copyright (c) 2020 Mark
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+package com.andavin.images.command;
+
+import com.andavin.images.Images;
+import com.andavin.images.PacketListener.InteractType;
+import com.andavin.images.image.CustomImage;
+import com.andavin.util.ActionBarUtil;
+import com.andavin.util.MinecraftVersion;
+import com.andavin.util.Scheduler;
+import org.apache.commons.lang.StringUtils;
+import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerAnimationEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+
+import java.io.File;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import static com.andavin.util.MinecraftVersion.v1_15;
+
+/**
+ * @since 2026
+ * @author Andavin
+ */
+final class ReplaceCommand extends BaseCommand implements Listener {
+
+    private final Map<UUID, String> replacing = new HashMap<>();
+
+    ReplaceCommand() {
+        super("replace", "images.command.replace");
+        this.setAliases("swap");
+        this.setMinimumArgs(1);
+        this.setUsage("/image replace <newName> | <oldName> <newName>");
+        this.setDesc("Replace placed images with a different source file");
+        Bukkit.getPluginManager().registerEvents(this, Images.getInstance());
+    }
+
+    @Override
+    public void execute(Player player, String label, String[] args) {
+
+        if (args.length == 1) {
+            this.beginClickFlow(player, args[0]);
+            return;
+        }
+
+        String oldName = args[0];
+        String newName = args[1];
+
+        if (!verifyFileExists(player, newName)) {
+            return;
+        }
+
+        List<CustomImage> matches = Images.getMatchingImages(
+                img -> img.getImageName().equalsIgnoreCase(oldName));
+        if (matches.isEmpty()) {
+            player.sendMessage("§cNo placed images match§f " + oldName);
+            return;
+        }
+
+        player.sendMessage("§eReplacing §f" + matches.size() + "§e image(s)...");
+        Scheduler.async(() -> {
+
+            int success = 0;
+            int failed = 0;
+            for (CustomImage image : matches) {
+
+                if (!UpdateCommand.hasModifyPermission(player, image)) {
+                    failed++;
+                    continue;
+                }
+
+                if (UpdateCommand.refreshImage(player, image, newName)) {
+                    success++;
+                } else {
+                    failed++;
+                }
+            }
+
+            player.sendMessage("§aReplaced §f" + success + "§a image(s)" +
+                    (failed > 0 ? "§7, §c" + failed + "§7 failed" : ""));
+        });
+    }
+
+    @Override
+    public void tabComplete(CommandSender sender, String[] args, List<String> completions) {
+
+        if (args.length == 1) {
+
+            Set<String> names = new LinkedHashSet<>();
+            for (CustomImage image : Images.getMatchingImages(img -> true)) {
+                names.add(image.getImageName());
+            }
+
+            for (String name : names) {
+
+                if (StringUtils.startsWithIgnoreCase(name, args[0])) {
+                    completions.add(name.replace(' ', '_'));
+                }
+            }
+        } else if (args.length == 2) {
+
+            Images.getImageFiles().forEach(file -> {
+
+                String name = file.getName();
+                if (StringUtils.startsWithIgnoreCase(name, args[1])) {
+                    completions.add(name.replace(' ', '_'));
+                }
+            });
+        }
+    }
+
+    private void beginClickFlow(Player player, String newName) {
+
+        if (this.cancel(player)) {
+            return;
+        }
+
+        if (!verifyFileExists(player, newName)) {
+            return;
+        }
+
+        UUID id = player.getUniqueId();
+        this.replacing.put(id, newName);
+        Scheduler.repeatAsyncWhile(() -> {
+
+            if (MinecraftVersion.lessThan(v1_15)) {
+                ActionBarUtil.sendActionBar(player, "§eRight Click to replace§7 - §eLeft Click to cancel");
+            } else {
+                ActionBarUtil.sendActionBar(player, "§eRight Click to replace§7 - §eRerun Command to cancel");
+            }
+        }, 5L, 20L, () -> this.replacing.containsKey(id));
+
+        Images.addListenerTask(player, (clicker, image, section, action, hand) -> {
+
+            if (action != InteractType.RIGHT_CLICK) {
+                return;
+            }
+
+            String pendingName = this.replacing.remove(clicker.getUniqueId());
+            if (pendingName == null) {
+                return;
+            }
+
+            if (!UpdateCommand.hasModifyPermission(clicker, image)) {
+                return;
+            }
+
+            Scheduler.async(() -> UpdateCommand.refreshImage(clicker, image, pendingName));
+        });
+    }
+
+    @EventHandler
+    public void onInteract(PlayerInteractEvent event) {
+
+        switch (event.getAction()) {
+            case LEFT_CLICK_AIR:
+            case LEFT_CLICK_BLOCK:
+
+                if (MinecraftVersion.lessThan(v1_15) && this.cancel(event.getPlayer())) {
+                    event.setCancelled(true);
+                }
+
+                break;
+        }
+    }
+
+    @EventHandler
+    public void onAnimate(PlayerAnimationEvent event) {
+
+        if (MinecraftVersion.lessThan(v1_15)) {
+            this.cancel(event.getPlayer());
+        }
+    }
+
+    private boolean cancel(Player player) {
+
+        if (this.replacing.remove(player.getUniqueId()) != null) {
+            player.sendMessage("§cReplace cancelled");
+            return true;
+        }
+
+        return false;
+    }
+
+    private static boolean verifyFileExists(Player player, String name) {
+
+        try {
+            File file = Images.findImageFile(name);
+            if (file == null || !file.isFile()) {
+                player.sendMessage("§cSource file not found§f " + name);
+                return false;
+            }
+        } catch (IllegalArgumentException e) {
+            player.sendMessage("§cSource file not found§f " + name);
+            return false;
+        }
+
+        return true;
+    }
+}
