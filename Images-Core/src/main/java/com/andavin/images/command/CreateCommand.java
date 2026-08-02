@@ -24,6 +24,8 @@
 package com.andavin.images.command;
 
 import com.andavin.images.Images;
+import com.andavin.images.command.session.CommandSession;
+import com.andavin.images.command.session.CommandSession.SessionToken;
 import com.andavin.images.image.CustomImage;
 import com.andavin.util.*;
 import java.awt.*;
@@ -35,8 +37,10 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.URL;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -64,8 +68,12 @@ import static com.google.common.base.Preconditions.checkNotNull;
  */
 final class CreateCommand extends BaseCommand implements Listener {
 
+    static final String SESSION_NAME = "create";
+    static final String BULK_SESSION_NAME = "create-bulk";
+
     private static final Pattern URL_TEST = Pattern.compile("^(https?|ftps?)://[-a-zA-Z0-9+&@#/%?=~_|!:,.;]*[-a-zA-Z0-9+&@#/%=~_|]");
     private final Map<UUID, CreateImageTask> creating = new HashMap<>();
+    private final Set<UUID> locked = new HashSet<>();
 
     CreateCommand() {
         super("create", "images.command.create");
@@ -78,6 +86,10 @@ final class CreateCommand extends BaseCommand implements Listener {
 
     @Override
     public void execute(Player player, String label, String[] args) {
+        this.beginCreate(player, args, false);
+    }
+
+    void beginCreate(Player player, String[] args, boolean locked) {
 
         ImageSupplier imageSupplier;
         Supplier<String> nameSupplier;
@@ -122,10 +134,39 @@ final class CreateCommand extends BaseCommand implements Listener {
         }
 
         UUID id = player.getUniqueId();
-        this.creating.put(id, new CreateImageTask(scale, imageSupplier, nameSupplier));
-        Scheduler.repeatAsyncWhile(() -> ActionBarUtil.sendActionBar(player,
-                        "§eRight Click to place§7 - §eLeft Click to cancel"),
-                5L, 20L, () -> this.creating.containsKey(id));
+        String actionBar = locked
+                ? "§eRight Click to place (locked)§7 - §eLeft Click to stop"
+                : "§eRight Click to place§7 - §eLeft Click to cancel";
+        String cancelMessage = locked ? "§cBulk add stopped" : "§cCreation cancelled";
+        SessionToken token = CommandSession.start(player,
+                locked ? BULK_SESSION_NAME : SESSION_NAME,
+                actionBar,
+                () -> {
+                    this.creating.remove(id);
+                    this.locked.remove(id);
+                    player.sendMessage(cancelMessage);
+                });
+
+        CreateImageTask task = new CreateImageTask(scale, imageSupplier, nameSupplier, locked, token);
+        this.creating.put(id, task);
+        if (locked) {
+            this.locked.add(id);
+        }
+    }
+
+    /**
+     * Toggle off an in-progress bulk-add session for {@code player}, if any.
+     * Returns true when a bulk-add session existed and was cancelled — the
+     * caller should return without starting a new flow.
+     */
+    boolean cancelActiveBulkAdd(Player player) {
+
+        if (BULK_SESSION_NAME.equals(CommandSession.activeName(player))) {
+            CommandSession.cancelActive(player);
+            return true;
+        }
+
+        return false;
     }
 
     @Override
@@ -147,7 +188,8 @@ final class CreateCommand extends BaseCommand implements Listener {
     public void onInteract(PlayerInteractEvent event) {
 
         Player player = event.getPlayer();
-        CreateImageTask task = this.creating.remove(player.getUniqueId());
+        UUID id = player.getUniqueId();
+        CreateImageTask task = this.creating.remove(id);
         if (task == null) {
             return;
         }
@@ -191,6 +233,7 @@ final class CreateCommand extends BaseCommand implements Listener {
                         case DOWN:
                         case SELF:
                             player.sendMessage("§cUnsupported direction!");
+                            rearmOrFinish(id, task);
                             return;
                     }
                 }
@@ -201,6 +244,7 @@ final class CreateCommand extends BaseCommand implements Listener {
                     BufferedImage image = task.readImage();
                     if (image == null) {
                         player.sendMessage("§cInvalid image file! Please choose another.");
+                        Scheduler.sync(() -> rearmOrFinish(id, task));
                         return;
                     }
 
@@ -212,38 +256,62 @@ final class CreateCommand extends BaseCommand implements Listener {
                     } else {
                         player.sendMessage("§cFailed to create image at that location");
                     }
+                    Scheduler.sync(() -> rearmOrFinish(id, task));
                 });
 
                 break;
             case LEFT_CLICK_AIR:
             case LEFT_CLICK_BLOCK:
                 event.setCancelled(true);
-                player.sendMessage("§cCreation cancelled");
+                CommandSession.cancelActive(player);
                 break;
         }
+    }
+
+    /**
+     * In locked mode, re-insert the task so the next right-click continues the
+     * bulk flow. In non-locked mode (or after the bulk session was preempted),
+     * release the session slot so the action bar disappears.
+     */
+    private void rearmOrFinish(UUID id, CreateImageTask task) {
+
+        if (task.locked) {
+            if (this.locked.contains(id)) {
+                this.creating.put(id, task);
+            }
+            return;
+        }
+
+        CommandSession.end(task.token);
     }
 
     @EventHandler
     public void onAnimate(PlayerAnimationEvent event) {
 
         Player player = event.getPlayer();
-        if (this.creating.remove(player.getUniqueId()) != null) {
-            player.sendMessage("§cCreation cancelled");
+        UUID id = player.getUniqueId();
+        if (this.creating.containsKey(id) || this.locked.contains(id)) {
+            CommandSession.cancelActive(player);
         }
     }
 
-    private static class CreateImageTask {
+    static class CreateImageTask {
 
         private final double scale;
         private final ImageSupplier imageSupplier;
         private final Supplier<String> nameSupplier;
+        final boolean locked;
+        final SessionToken token;
 
-        CreateImageTask(double scale, ImageSupplier supplier, Supplier<String> nameSupplier) {
+        CreateImageTask(double scale, ImageSupplier supplier, Supplier<String> nameSupplier,
+                        boolean locked, SessionToken token) {
             checkArgument(scale > 0,
                     "§cScale must be greater than zero§f %s", scale);
             this.scale = scale;
             this.nameSupplier = nameSupplier;
             this.imageSupplier = checkNotNull(supplier);
+            this.locked = locked;
+            this.token = token;
         }
 
         /**

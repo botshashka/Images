@@ -410,6 +410,16 @@ public class Images extends JavaPlugin implements Listener {
     }
 
     /**
+     * Remove any pending listener task for the given player so an orphaned
+     * callback from a preempted command does not fire on the next image click.
+     *
+     * @param id The player's unique id.
+     */
+    public static void removeListenerTask(UUID id) {
+        LISTENER_TASKS.remove(id);
+    }
+
+    /**
      * Add a new {@link CustomImage} to the image storage
      * and save it to the database.
      *

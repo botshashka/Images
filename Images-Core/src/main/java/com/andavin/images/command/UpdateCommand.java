@@ -25,9 +25,10 @@ package com.andavin.images.command;
 
 import com.andavin.images.Images;
 import com.andavin.images.PacketListener.InteractType;
+import com.andavin.images.command.session.CommandSession;
+import com.andavin.images.command.session.CommandSession.SessionToken;
 import com.andavin.images.data.DataManager;
 import com.andavin.images.image.CustomImage;
-import com.andavin.util.ActionBarUtil;
 import com.andavin.util.Logger;
 import com.andavin.util.MinecraftVersion;
 import com.andavin.util.Scheduler;
@@ -37,18 +38,17 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import com.andavin.images.command.history.ReplaceHistory;
 import org.bukkit.event.player.PlayerAnimationEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -61,7 +61,9 @@ import static com.andavin.util.MinecraftVersion.v1_15;
  */
 final class UpdateCommand extends BaseCommand implements Listener {
 
-    private final Set<UUID> updating = new HashSet<>();
+    static final String SESSION_NAME = "update";
+
+    private final Map<UUID, SessionToken> updating = new HashMap<>();
 
     UpdateCommand() {
         super("update", "images.command.update");
@@ -135,20 +137,22 @@ final class UpdateCommand extends BaseCommand implements Listener {
 
     private void beginClickFlow(Player player) {
 
-        if (this.cancel(player)) {
+        UUID id = player.getUniqueId();
+        if (SESSION_NAME.equals(CommandSession.activeName(player))) {
+            CommandSession.cancelActive(player);
             return;
         }
 
-        UUID id = player.getUniqueId();
-        this.updating.add(id);
-        Scheduler.repeatAsyncWhile(() -> {
+        String actionBar = MinecraftVersion.lessThan(v1_15)
+                ? "§eRight Click to update§7 - §eLeft Click to cancel"
+                : "§eRight Click to update§7 - §eRerun Command to cancel";
 
-            if (MinecraftVersion.lessThan(v1_15)) {
-                ActionBarUtil.sendActionBar(player, "§eRight Click to update§7 - §eLeft Click to cancel");
-            } else {
-                ActionBarUtil.sendActionBar(player, "§eRight Click to update§7 - §eRerun Command to cancel");
-            }
-        }, 5L, 20L, () -> this.updating.contains(id));
+        SessionToken token = CommandSession.start(player, SESSION_NAME, actionBar, () -> {
+            this.updating.remove(id);
+            Images.removeListenerTask(id);
+            player.sendMessage("§cUpdate cancelled");
+        });
+        this.updating.put(id, token);
 
         Images.addListenerTask(player, (clicker, image, section, action, hand) -> {
 
@@ -156,15 +160,18 @@ final class UpdateCommand extends BaseCommand implements Listener {
                 return;
             }
 
-            if (!this.updating.remove(clicker.getUniqueId())) {
+            SessionToken active = this.updating.remove(clicker.getUniqueId());
+            if (active == null) {
                 return;
             }
 
             if (!hasModifyPermission(clicker, image)) {
+                CommandSession.end(active);
                 return;
             }
 
             Scheduler.async(() -> refreshImage(clicker, image, image.getImageName()));
+            CommandSession.end(active);
         });
     }
 
@@ -175,8 +182,10 @@ final class UpdateCommand extends BaseCommand implements Listener {
             case LEFT_CLICK_AIR:
             case LEFT_CLICK_BLOCK:
 
-                if (MinecraftVersion.lessThan(v1_15) && this.cancel(event.getPlayer())) {
+                if (MinecraftVersion.lessThan(v1_15) &&
+                        this.updating.containsKey(event.getPlayer().getUniqueId())) {
                     event.setCancelled(true);
+                    CommandSession.cancelActive(event.getPlayer());
                 }
 
                 break;
@@ -186,26 +195,10 @@ final class UpdateCommand extends BaseCommand implements Listener {
     @EventHandler
     public void onAnimate(PlayerAnimationEvent event) {
 
-        if (MinecraftVersion.lessThan(v1_15)) {
-            this.cancel(event.getPlayer());
+        if (MinecraftVersion.lessThan(v1_15) &&
+                this.updating.containsKey(event.getPlayer().getUniqueId())) {
+            CommandSession.cancelActive(event.getPlayer());
         }
-    }
-
-    @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
-        UUID id = event.getPlayer().getUniqueId();
-        this.updating.remove(id);
-        ReplaceHistory.clear(id);
-    }
-
-    private boolean cancel(Player player) {
-
-        if (this.updating.remove(player.getUniqueId())) {
-            player.sendMessage("§cUpdate cancelled");
-            return true;
-        }
-
-        return false;
     }
 
     static boolean hasModifyPermission(Player player, CustomImage image) {

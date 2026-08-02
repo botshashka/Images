@@ -25,7 +25,8 @@ package com.andavin.images.command;
 
 import com.andavin.images.Images;
 import com.andavin.images.PacketListener.InteractType;
-import com.andavin.util.ActionBarUtil;
+import com.andavin.images.command.session.CommandSession;
+import com.andavin.images.command.session.CommandSession.SessionToken;
 import com.andavin.util.MinecraftVersion;
 import com.andavin.util.Scheduler;
 import org.bukkit.Bukkit;
@@ -35,8 +36,8 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerAnimationEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 import static com.andavin.images.image.CustomImage.UNKNOWN_CREATOR;
@@ -48,7 +49,10 @@ import static com.andavin.util.MinecraftVersion.v1_15;
  */
 final class DeleteCommand extends BaseCommand implements Listener {
 
-    private final Set<UUID> deleting = new HashSet<>();
+    static final String SESSION_NAME = "delete";
+    static final String BULK_SESSION_NAME = "delete-bulk";
+
+    private final Map<UUID, Entry> deleting = new HashMap<>();
 
     DeleteCommand() {
         super("delete", "images.command.delete");
@@ -62,29 +66,71 @@ final class DeleteCommand extends BaseCommand implements Listener {
     @Override
     public void execute(Player player, String label, String[] args) {
 
-        if (this.cancel(player)) {
+        String active = CommandSession.activeName(player);
+        if (SESSION_NAME.equals(active) || BULK_SESSION_NAME.equals(active)) {
+            CommandSession.cancelActive(player);
             return;
         }
 
-        UUID id = player.getUniqueId();
-        this.deleting.add(id);
-        Scheduler.repeatAsyncWhile(() -> {
+        this.beginDelete(player, false);
+    }
 
-            if (MinecraftVersion.lessThan(v1_15)) {
-                ActionBarUtil.sendActionBar(player, "§eRight Click to delete§7 - §eLeft Click to cancel");
-            } else {
-                ActionBarUtil.sendActionBar(player, "§eRight Click to delete§7 - §eRerun Command to cancel");
-            }
-        }, 5L, 20L, () -> this.deleting.contains(id));
+    void beginDelete(Player player, boolean locked) {
+
+        UUID id = player.getUniqueId();
+        String prefix = locked ? "§eRight Click to delete (locked)§7 - " : "§eRight Click to delete§7 - ";
+        String verb = locked ? "stop" : "cancel";
+        String actionBar = MinecraftVersion.lessThan(v1_15)
+                ? prefix + "§eLeft Click to " + verb
+                : prefix + "§eRerun Command to " + verb;
+        String cancelMessage = locked ? "§cBulk delete stopped" : "§cDeletion cancelled";
+
+        SessionToken token = CommandSession.start(player,
+                locked ? BULK_SESSION_NAME : SESSION_NAME,
+                actionBar,
+                () -> {
+                    this.deleting.remove(id);
+                    Images.removeListenerTask(id);
+                    player.sendMessage(cancelMessage);
+                });
+
+        this.deleting.put(id, new Entry(locked, token));
+        this.addDeleteListener(player);
+    }
+
+    /**
+     * Toggle off an in-progress bulk-delete session for {@code player}, if
+     * any. Returns true when a bulk-delete session existed and was cancelled.
+     */
+    boolean cancelActiveBulkDelete(Player player) {
+
+        if (BULK_SESSION_NAME.equals(CommandSession.activeName(player))) {
+            CommandSession.cancelActive(player);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void addDeleteListener(Player player) {
 
         Images.addListenerTask(player, (clicker, image, section, action, hand) -> {
+
+            UUID id = clicker.getUniqueId();
+            Entry entry = this.deleting.get(id);
+            if (entry == null) {
+                return;
+            }
 
             if (!image.getCreator().equals(UNKNOWN_CREATOR) &&
                     Images.getInstance().getConfig().getBoolean("permissions.creator-restricted")) {
 
-                if (!player.getUniqueId().equals(image.getCreator()) &&
-                        !player.hasPermission("images.restricted.bypass")) {
-                    player.sendMessage("§cInsufficient permission to modify that image");
+                if (!clicker.getUniqueId().equals(image.getCreator()) &&
+                        !clicker.hasPermission("images.restricted.bypass")) {
+                    clicker.sendMessage("§cInsufficient permission to modify that image");
+                    if (entry.locked) {
+                        this.addDeleteListener(clicker);
+                    }
                     return;
                 }
             }
@@ -93,13 +139,28 @@ final class DeleteCommand extends BaseCommand implements Listener {
 
                 Scheduler.async(() -> {
 
-                    if (this.deleting.remove(player.getUniqueId()) && Images.removeImage(image)) {
+                    Entry current = this.deleting.get(id);
+                    if (current == null) {
+                        return;
+                    }
+
+                    boolean removed = Images.removeImage(image);
+                    if (removed) {
                         image.destroy();
-                        player.sendMessage("§aImage successfully deleted");
+                        clicker.sendMessage("§aImage successfully deleted");
                     } else {
-                        player.sendMessage("§cFailed to delete image");
+                        clicker.sendMessage("§cFailed to delete image");
+                    }
+
+                    if (current.locked) {
+                        this.addDeleteListener(clicker);
+                    } else {
+                        this.deleting.remove(id);
+                        CommandSession.end(current.token);
                     }
                 });
+            } else if (entry.locked) {
+                this.addDeleteListener(clicker);
             }
         });
     }
@@ -111,8 +172,10 @@ final class DeleteCommand extends BaseCommand implements Listener {
             case LEFT_CLICK_AIR:
             case LEFT_CLICK_BLOCK:
 
-                if (MinecraftVersion.lessThan(v1_15) && this.cancel(event.getPlayer())) {
+                if (MinecraftVersion.lessThan(v1_15) &&
+                        this.deleting.containsKey(event.getPlayer().getUniqueId())) {
                     event.setCancelled(true);
+                    CommandSession.cancelActive(event.getPlayer());
                 }
 
                 break;
@@ -122,18 +185,20 @@ final class DeleteCommand extends BaseCommand implements Listener {
     @EventHandler
     public void onAnimate(PlayerAnimationEvent event) {
 
-        if (MinecraftVersion.lessThan(v1_15)) {
-            this.cancel(event.getPlayer());
+        if (MinecraftVersion.lessThan(v1_15) &&
+                this.deleting.containsKey(event.getPlayer().getUniqueId())) {
+            CommandSession.cancelActive(event.getPlayer());
         }
     }
 
-    private boolean cancel(Player player) {
+    private static final class Entry {
 
-        if (this.deleting.remove(player.getUniqueId())) {
-            player.sendMessage("§cDeletion cancelled");
-            return true;
+        final boolean locked;
+        final SessionToken token;
+
+        Entry(boolean locked, SessionToken token) {
+            this.locked = locked;
+            this.token = token;
         }
-
-        return false;
     }
 }

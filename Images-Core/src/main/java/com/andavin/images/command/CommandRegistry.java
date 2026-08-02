@@ -23,6 +23,7 @@
  */
 package com.andavin.images.command;
 
+import com.andavin.images.command.session.CommandSession;
 import com.andavin.reflect.exception.UncheckedReflectiveOperationException;
 import com.andavin.util.Logger;
 import org.bukkit.Bukkit;
@@ -47,6 +48,7 @@ public final class CommandRegistry {
      * Register all the commands.
      */
     public static void registerCommands() {
+        CommandSession.init();
         register(new ImageCommand());
     }
 

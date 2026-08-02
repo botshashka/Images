@@ -27,8 +27,9 @@ import com.andavin.images.Images;
 import com.andavin.images.PacketListener.InteractType;
 import com.andavin.images.command.history.ReplaceHistory;
 import com.andavin.images.command.history.ReplaceHistory.Snapshot;
+import com.andavin.images.command.session.CommandSession;
+import com.andavin.images.command.session.CommandSession.SessionToken;
 import com.andavin.images.image.CustomImage;
-import com.andavin.util.ActionBarUtil;
 import com.andavin.util.MinecraftVersion;
 import com.andavin.util.Scheduler;
 import org.apache.commons.lang.StringUtils;
@@ -58,8 +59,9 @@ import static com.andavin.util.MinecraftVersion.v1_15;
 final class ReplaceCommand extends BaseCommand implements Listener {
 
     static final int CONFIRM_THRESHOLD = 5;
+    static final String SESSION_NAME = "replace";
 
-    private final Map<UUID, String> replacing = new HashMap<>();
+    private final Map<UUID, Pending> replacing = new HashMap<>();
 
     ReplaceCommand() {
         super("replace", "images.command.replace");
@@ -174,7 +176,9 @@ final class ReplaceCommand extends BaseCommand implements Listener {
 
     private void beginClickFlow(Player player, String newName) {
 
-        if (this.cancel(player)) {
+        UUID id = player.getUniqueId();
+        if (SESSION_NAME.equals(CommandSession.activeName(player))) {
+            CommandSession.cancelActive(player);
             return;
         }
 
@@ -182,16 +186,16 @@ final class ReplaceCommand extends BaseCommand implements Listener {
             return;
         }
 
-        UUID id = player.getUniqueId();
-        this.replacing.put(id, newName);
-        Scheduler.repeatAsyncWhile(() -> {
+        String actionBar = MinecraftVersion.lessThan(v1_15)
+                ? "§eRight Click to replace§7 - §eLeft Click to cancel"
+                : "§eRight Click to replace§7 - §eRerun Command to cancel";
 
-            if (MinecraftVersion.lessThan(v1_15)) {
-                ActionBarUtil.sendActionBar(player, "§eRight Click to replace§7 - §eLeft Click to cancel");
-            } else {
-                ActionBarUtil.sendActionBar(player, "§eRight Click to replace§7 - §eRerun Command to cancel");
-            }
-        }, 5L, 20L, () -> this.replacing.containsKey(id));
+        SessionToken token = CommandSession.start(player, SESSION_NAME, actionBar, () -> {
+            this.replacing.remove(id);
+            Images.removeListenerTask(id);
+            player.sendMessage("§cReplace cancelled");
+        });
+        this.replacing.put(id, new Pending(newName, token));
 
         Images.addListenerTask(player, (clicker, image, section, action, hand) -> {
 
@@ -199,19 +203,21 @@ final class ReplaceCommand extends BaseCommand implements Listener {
                 return;
             }
 
-            String pendingName = this.replacing.remove(clicker.getUniqueId());
-            if (pendingName == null) {
+            Pending pending = this.replacing.remove(clicker.getUniqueId());
+            if (pending == null) {
                 return;
             }
 
             if (!UpdateCommand.hasModifyPermission(clicker, image)) {
+                CommandSession.end(pending.token);
                 return;
             }
 
             String previousName = image.getImageName();
+            CommandSession.end(pending.token);
             Scheduler.async(() -> {
 
-                if (UpdateCommand.refreshImage(clicker, image, pendingName)) {
+                if (UpdateCommand.refreshImage(clicker, image, pending.newName)) {
                     ReplaceHistory.recordTransaction(clicker,
                             Collections.singletonList(new Snapshot(image, previousName)));
                 }
@@ -226,8 +232,10 @@ final class ReplaceCommand extends BaseCommand implements Listener {
             case LEFT_CLICK_AIR:
             case LEFT_CLICK_BLOCK:
 
-                if (MinecraftVersion.lessThan(v1_15) && this.cancel(event.getPlayer())) {
+                if (MinecraftVersion.lessThan(v1_15) &&
+                        this.replacing.containsKey(event.getPlayer().getUniqueId())) {
                     event.setCancelled(true);
+                    CommandSession.cancelActive(event.getPlayer());
                 }
 
                 break;
@@ -237,25 +245,28 @@ final class ReplaceCommand extends BaseCommand implements Listener {
     @EventHandler
     public void onAnimate(PlayerAnimationEvent event) {
 
-        if (MinecraftVersion.lessThan(v1_15)) {
-            this.cancel(event.getPlayer());
+        if (MinecraftVersion.lessThan(v1_15) &&
+                this.replacing.containsKey(event.getPlayer().getUniqueId())) {
+            CommandSession.cancelActive(event.getPlayer());
         }
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
-        UUID id = event.getPlayer().getUniqueId();
-        this.replacing.remove(id);
-        ReplaceHistory.clear(id);
+        // CommandSession itself drops the active slot; this handler exists only
+        // to clear ReplaceHistory's undo/redo/pending stacks, which live
+        // outside the session.
+        ReplaceHistory.clear(event.getPlayer().getUniqueId());
     }
 
-    private boolean cancel(Player player) {
+    private static final class Pending {
 
-        if (this.replacing.remove(player.getUniqueId()) != null) {
-            player.sendMessage("§cReplace cancelled");
-            return true;
+        final String newName;
+        final SessionToken token;
+
+        Pending(String newName, SessionToken token) {
+            this.newName = newName;
+            this.token = token;
         }
-
-        return false;
     }
 }
