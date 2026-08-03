@@ -435,8 +435,11 @@ public enum MinecraftVersion {
 
         private static String matchVersion(String version) {
 
-            if (version.endsWith(".build")) { // Paper experimental versions
-                version = version.substring(0, version.length() - ".build".length());
+            // Paper reports its API version with the build appended (e.g. 26.2.build.91)
+            // which is not part of the Minecraft version and must be removed entirely
+            int buildIndex = version.indexOf(".build");
+            if (buildIndex != -1) {
+                version = version.substring(0, buildIndex);
             }
 
             switch (version) {
@@ -447,6 +450,7 @@ public enum MinecraftVersion {
                 case "26.1.2":
                     return "R1";
                 case "1.21.3":
+                case "26.2":
                     return "R2";
                 case "1.21.4":
                     return "R3";
@@ -467,7 +471,11 @@ public enum MinecraftVersion {
                     // NOTE: for future compatibility, we will default to the last version minor version
                     // This will definitely have issues on certain versions, but it will save others
                     int lastDot = version.lastIndexOf('.');
-                    if (lastDot != version.indexOf('.')) { // Has at least 2 dots in the version
+                    // Legacy versions only fall back within a major version (e.g. 1.21.5 to 1.21.4) since
+                    // the major version is the first two parts, but year-based versions carry the major
+                    // version in the first part alone making the second part a fallback candidate as well
+                    boolean legacy = version.startsWith("1.");
+                    if (lastDot != -1 && (!legacy || lastDot != version.indexOf('.'))) {
                         String patch = version.substring(lastDot + 1);
                         if (StringUtils.isNumeric(patch)) {
                             int previousPatch = Integer.parseInt(patch) - 1;

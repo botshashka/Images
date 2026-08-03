@@ -10,36 +10,64 @@
     <modules>
         <module>Images-Core</module>
         <module>Images-Common</module>
-        <module>Images-v1_8_R3</module>
-        <module>Images-v1_9_R2</module>
-        <module>Images-v1_10_R1</module>
-        <module>Images-v1_12_R1</module>
-        <module>Images-v1_13_R2</module>
-        <module>Images-v1_14_R1</module>
-        <module>Images-v1_11_R1</module>
-        <module>Images-v1_15_R1</module>
-        <module>Images-v1_16_R2</module>
-        <module>Images-v1_16_R3</module>
-        <module>Images-v1_17_R1</module>
-        <module>Images-v1_18_R1</module>
-        <module>Images-v1_18_R2</module>
-        <module>Images-v1_19_R1</module>
-        <module>Images-v1_19_R2</module>
-        <module>Images-v1_19_R3</module>
-        <module>Images-v1_20_R1</module>
-        <module>Images-v1_20_R2</module>
-        <module>Images-v1_20_R3</module>
-        <module>Images-v1_20_R4</module>
-        <module>Images-v1_21_R1</module>
-        <module>Images-v1_21_R2</module>
-        <module>Images-v1_21_R3</module>
-        <module>Images-v1_21_R4</module>
-        <module>Images-v1_21_R5</module>
-        <module>Images-v1_21_R6</module>
-        <module>Images-v1_21_R7</module>
-        <module>Images-v26_R1</module>
     </modules>
     <packaging>pom</packaging>
+
+    <!--
+        Every version module compiles against org.spigotmc:spigot, which is never published to a
+        repository and has to be installed locally by BuildTools for each individual version. The
+        default 'all' profile builds every supported version and therefore needs all of them.
+
+        Build with -P modern to only build the versions that are currently relevant (26.x) which
+        keeps the required BuildTools runs down to a single one. The resulting jar is identical
+        except that it only supports the versions its profile built.
+    -->
+    <profiles>
+        <profile>
+            <id>all</id>
+            <activation>
+                <activeByDefault>true</activeByDefault>
+            </activation>
+            <modules>
+                <module>Images-v1_8_R3</module>
+                <module>Images-v1_9_R2</module>
+                <module>Images-v1_10_R1</module>
+                <module>Images-v1_12_R1</module>
+                <module>Images-v1_13_R2</module>
+                <module>Images-v1_14_R1</module>
+                <module>Images-v1_11_R1</module>
+                <module>Images-v1_15_R1</module>
+                <module>Images-v1_16_R2</module>
+                <module>Images-v1_16_R3</module>
+                <module>Images-v1_17_R1</module>
+                <module>Images-v1_18_R1</module>
+                <module>Images-v1_18_R2</module>
+                <module>Images-v1_19_R1</module>
+                <module>Images-v1_19_R2</module>
+                <module>Images-v1_19_R3</module>
+                <module>Images-v1_20_R1</module>
+                <module>Images-v1_20_R2</module>
+                <module>Images-v1_20_R3</module>
+                <module>Images-v1_20_R4</module>
+                <module>Images-v1_21_R1</module>
+                <module>Images-v1_21_R2</module>
+                <module>Images-v1_21_R3</module>
+                <module>Images-v1_21_R4</module>
+                <module>Images-v1_21_R5</module>
+                <module>Images-v1_21_R6</module>
+                <module>Images-v1_21_R7</module>
+                <module>Images-v26_R1</module>
+                <module>Images-v26_R2</module>
+            </modules>
+        </profile>
+        <profile>
+            <id>modern</id>
+            <modules>
+                <module>Images-v26_R1</module>
+                <module>Images-v26_R2</module>
+            </modules>
+        </profile>
+    </profiles>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
