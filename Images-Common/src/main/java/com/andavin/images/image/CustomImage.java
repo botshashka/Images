@@ -61,6 +61,14 @@ public class CustomImage implements Serializable {
     private String imageName;
     private final BlockFace direction;
     private final Map<Integer, CustomImageSection> sections = new HashMap<>();
+    /**
+     * The placed size of this image in frames. Persisted so that re-rendering
+     * from a source file keeps the footprint the image was originally placed
+     * at rather than falling back to the file's natural size. Zero for images
+     * that were serialized before this field existed; {@link #placedSize()}
+     * recovers the size from the sections in that case.
+     */
+    private int xSections, ySections;
 
     public CustomImage(String imageName, Location location, BlockFace direction, BufferedImage image) {
         this(UNKNOWN_CREATOR, imageName, location, direction, image);
@@ -72,7 +80,7 @@ public class CustomImage implements Serializable {
         this.direction = direction;
         this.location = location;
         this.creator = creator;
-        this.update(image);
+        this.update(image, 0, 0);
     }
 
     /**
@@ -121,10 +129,93 @@ public class CustomImage implements Serializable {
 
     /**
      * Re-render this image from the given {@link BufferedImage} at the same
-     * location and direction. Public wrapper around the private {@link #update}.
+     * location, direction and placed size. The source is scaled to the
+     * footprint this image already occupies, so re-reading a file never
+     * resizes an image that was placed at a scale.
+     *
+     * @param image The image to re-render from.
      */
     public void rerender(BufferedImage image) {
-        this.update(image);
+        this.rerender(image, false);
+    }
+
+    /**
+     * Re-render this image from the given {@link BufferedImage} at the same
+     * location and direction.
+     *
+     * @param image The image to re-render from.
+     * @param resize Whether to adopt the natural size of the given image
+     *               rather than keeping the footprint this image is
+     *               currently placed at.
+     */
+    public void rerender(BufferedImage image, boolean resize) {
+
+        if (resize) {
+            this.update(image, 0, 0);
+            return;
+        }
+
+        int[] size = this.placedSize();
+        this.update(image, size[0], size[1]);
+    }
+
+    /**
+     * Get the width of this image in item frames.
+     *
+     * @return The width in frames.
+     */
+    public int getFrameWidth() {
+        return this.placedSize()[0];
+    }
+
+    /**
+     * Get the height of this image in item frames.
+     *
+     * @return The height in frames.
+     */
+    public int getFrameHeight() {
+        return this.placedSize()[1];
+    }
+
+    /**
+     * The size of this image in frames as {@code {x, y}} or {@code {0, 0}} if
+     * it cannot be determined and the source image's natural size should be
+     * used instead.
+     */
+    private int[] placedSize() {
+
+        if (this.xSections > 0 && this.ySections > 0) {
+            return new int[] { this.xSections, this.ySections };
+        }
+
+        // Placed before the size was persisted; recover it from the layout of
+        // the sections, which are always a full grid around this location.
+        if (this.sections.isEmpty()) {
+            return new int[] { 0, 0 };
+        }
+
+        boolean flat = direction == BlockFace.UP || direction == BlockFace.DOWN;
+        boolean swapped;
+        if (flat) {
+            BlockFace face = LocationUtil.getCardinalDirection(location).getOppositeFace();
+            swapped = face == BlockFace.EAST || face == BlockFace.WEST;
+        } else {
+            swapped = direction == BlockFace.EAST || direction == BlockFace.WEST;
+        }
+
+        Set<Integer> across = new HashSet<>(), down = new HashSet<>();
+        for (CustomImageSection section : this.sections.values()) {
+
+            Location loc = section.getLocation();
+            across.add(swapped ? loc.getBlockZ() : loc.getBlockX());
+            if (flat) {
+                down.add(swapped ? loc.getBlockX() : loc.getBlockZ());
+            } else {
+                down.add(loc.getBlockY());
+            }
+        }
+
+        return new int[] { across.size(), down.size() };
     }
 
     /**
@@ -250,8 +341,12 @@ public class CustomImage implements Serializable {
      * Update this image to the new given {@link BufferedImage}.
      *
      * @param image The image to update to.
+     * @param forcedX The width in frames to render at or {@code 0} to
+     *                use the natural size of the image.
+     * @param forcedY The height in frames to render at or {@code 0} to
+     *                use the natural size of the image.
      */
-    private void update(BufferedImage image) {
+    private void update(BufferedImage image, int forcedX, int forcedY) {
 
         int rotation;
         BlockFace face;
@@ -276,9 +371,11 @@ public class CustomImage implements Serializable {
                 throw new IllegalStateException("Invalid direction " + direction);
         }
 
-        int xSections = Math.max(image.getWidth() / PIXELS_PER_FRAME, 1);
-        int ySections = Math.max(image.getHeight() / PIXELS_PER_FRAME, 1);
+        int xSections = forcedX > 0 ? forcedX : Math.max(image.getWidth() / PIXELS_PER_FRAME, 1);
+        int ySections = forcedY > 0 ? forcedY : Math.max(image.getHeight() / PIXELS_PER_FRAME, 1);
         image = resize(image, xSections, ySections);
+        this.xSections = xSections;
+        this.ySections = ySections;
         for (int x = 0; x < xSections; x++) {
 
             for (int y = 0; y < ySections; y++) {
@@ -433,12 +530,13 @@ public class CustomImage implements Serializable {
 
     private static BufferedImage resize(BufferedImage image, int xSections, int ySections) {
 
-        if (image.getWidth() % PIXELS_PER_FRAME == 0 && image.getHeight() % PIXELS_PER_FRAME == 0) {
+        int width = xSections * PIXELS_PER_FRAME;
+        int height = ySections * PIXELS_PER_FRAME;
+        if (image.getWidth() == width && image.getHeight() == height) {
             return image;
         }
         // Get a scaled version of the image
-        Image img = image.getScaledInstance(xSections * PIXELS_PER_FRAME,
-                ySections * PIXELS_PER_FRAME, Image.SCALE_DEFAULT);
+        Image img = image.getScaledInstance(width, height, Image.SCALE_SMOOTH);
         image = new BufferedImage(img.getWidth(null), img.getHeight(null), BufferedImage.TYPE_INT_ARGB);
         // Copy the image over to the new instance
         Graphics2D g2D = image.createGraphics();

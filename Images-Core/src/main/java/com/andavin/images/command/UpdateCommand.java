@@ -45,6 +45,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -62,13 +63,15 @@ import static com.andavin.util.MinecraftVersion.v1_15;
 final class UpdateCommand extends BaseCommand implements Listener {
 
     static final String SESSION_NAME = "update";
+    private static final String RESIZE_FLAG = "--resize";
+    private static final String RESIZE_FLAG_SHORT = "-r";
 
-    private final Map<UUID, SessionToken> updating = new HashMap<>();
+    private final Map<UUID, Pending> updating = new HashMap<>();
 
     UpdateCommand() {
         super("update", "images.command.update");
         this.setAliases("refresh", "reload");
-        this.setUsage("/image update [name]");
+        this.setUsage("/image update [name] [" + RESIZE_FLAG + ']');
         this.setDesc("Re-read the source file and refresh signs in place");
         Bukkit.getPluginManager().registerEvents(this, Images.getInstance());
     }
@@ -76,24 +79,42 @@ final class UpdateCommand extends BaseCommand implements Listener {
     @Override
     public void execute(Player player, String label, String[] args) {
 
-        if (args.length == 0) {
-            this.beginClickFlow(player);
+        String name = null;
+        boolean resize = false;
+        for (String arg : args) {
+
+            if (isResizeFlag(arg)) {
+                resize = true;
+            } else if (name == null) {
+                name = arg;
+            } else {
+                player.sendMessage("§cUnknown argument§f " + arg);
+                player.sendMessage("§cUsage§f " + this.getUsage());
+                return;
+            }
+        }
+
+        if (name == null) {
+            this.beginClickFlow(player, resize);
             return;
         }
 
-        String name = args[0];
+        String imageName = name;
         List<CustomImage> matches = Images.getMatchingImages(
-                img -> img.getImageName().equalsIgnoreCase(name));
+                img -> img.getImageName().equalsIgnoreCase(imageName));
         if (matches.isEmpty()) {
-            player.sendMessage("§cNo placed images match§f " + name);
+            player.sendMessage("§cNo placed images match§f " + imageName);
             return;
         }
 
-        player.sendMessage("§eUpdating §f" + matches.size() + "§e image(s)...");
+        boolean shouldResize = resize;
+        player.sendMessage("§eUpdating §f" + matches.size() + "§e image(s)" +
+                (shouldResize ? "§7 (resizing to the file)" : "") + "...");
         Scheduler.async(() -> {
 
             int success = 0;
             int failed = 0;
+            int resized = 0;
             for (CustomImage image : matches) {
 
                 if (!hasModifyPermission(player, image)) {
@@ -101,23 +122,47 @@ final class UpdateCommand extends BaseCommand implements Listener {
                     continue;
                 }
 
-                if (refreshImage(player, image, image.getImageName())) {
+                int[] before = frameSize(image);
+                if (refreshImage(player, image, image.getImageName(), shouldResize)) {
+
                     success++;
+                    if (shouldResize && !Arrays.equals(before, frameSize(image))) {
+                        resized++;
+                    }
                 } else {
                     failed++;
                 }
             }
 
             player.sendMessage("§aUpdated §f" + success + "§a image(s)" +
+                    (resized > 0 ? "§7, §f" + resized + "§7 resized" : "") +
                     (failed > 0 ? "§7, §c" + failed + "§7 failed" : ""));
         });
+    }
+
+    private static boolean isResizeFlag(String arg) {
+        return arg.equalsIgnoreCase(RESIZE_FLAG) || arg.equalsIgnoreCase(RESIZE_FLAG_SHORT);
+    }
+
+    /**
+     * The current size of the image in frames as {@code {width, height}} so
+     * that a resize can be detected after a refresh.
+     */
+    private static int[] frameSize(CustomImage image) {
+        return new int[] { image.getFrameWidth(), image.getFrameHeight() };
     }
 
     @Override
     public void tabComplete(CommandSender sender, String[] args, List<String> completions) {
 
-        if (args.length == 1) {
-            completePlacedImageNames(args[0], completions);
+        String current = args[args.length - 1];
+        if (args.length == 1 && !current.startsWith("-")) {
+            completePlacedImageNames(current, completions);
+        }
+
+        // The flag may be given on its own for the click flow or after a name
+        if (args.length <= 2 && StringUtils.startsWithIgnoreCase(RESIZE_FLAG, current)) {
+            completions.add(RESIZE_FLAG);
         }
     }
 
@@ -135,7 +180,7 @@ final class UpdateCommand extends BaseCommand implements Listener {
         }
     }
 
-    private void beginClickFlow(Player player) {
+    private void beginClickFlow(Player player, boolean resize) {
 
         UUID id = player.getUniqueId();
         if (SESSION_NAME.equals(CommandSession.activeName(player))) {
@@ -143,16 +188,17 @@ final class UpdateCommand extends BaseCommand implements Listener {
             return;
         }
 
+        String verb = resize ? "update and resize" : "update";
         String actionBar = MinecraftVersion.lessThan(v1_15)
-                ? "§eRight Click to update§7 - §eLeft Click to cancel"
-                : "§eRight Click to update§7 - §eRerun Command to cancel";
+                ? "§eRight Click to " + verb + "§7 - §eLeft Click to cancel"
+                : "§eRight Click to " + verb + "§7 - §eRerun Command to cancel";
 
         SessionToken token = CommandSession.start(player, SESSION_NAME, actionBar, () -> {
             this.updating.remove(id);
             Images.removeListenerTask(id);
             player.sendMessage("§cUpdate cancelled");
         });
-        this.updating.put(id, token);
+        this.updating.put(id, new Pending(resize, token));
 
         Images.addListenerTask(player, (clicker, image, section, action, hand) -> {
 
@@ -160,18 +206,27 @@ final class UpdateCommand extends BaseCommand implements Listener {
                 return;
             }
 
-            SessionToken active = this.updating.remove(clicker.getUniqueId());
-            if (active == null) {
+            Pending pending = this.updating.remove(clicker.getUniqueId());
+            if (pending == null) {
                 return;
             }
 
             if (!hasModifyPermission(clicker, image)) {
-                CommandSession.end(active);
+                CommandSession.end(pending.token);
                 return;
             }
 
-            Scheduler.async(() -> refreshImage(clicker, image, image.getImageName()));
-            CommandSession.end(active);
+            Scheduler.async(() -> {
+
+                int[] before = frameSize(image);
+                if (refreshImage(clicker, image, image.getImageName(), pending.resize) &&
+                        pending.resize && !Arrays.equals(before, frameSize(image))) {
+                    clicker.sendMessage("§7Resized §f" + image.getImageName() + "§7 from §f" +
+                            before[0] + 'x' + before[1] + "§7 to §f" +
+                            image.getFrameWidth() + 'x' + image.getFrameHeight() + "§7 frames");
+                }
+            });
+            CommandSession.end(pending.token);
         });
     }
 
@@ -221,11 +276,23 @@ final class UpdateCommand extends BaseCommand implements Listener {
     }
 
     /**
+     * Re-read the given source name from disk and re-render the image in
+     * place, keeping the size it is currently placed at.
+     */
+    static boolean refreshImage(Player player, CustomImage image, String sourceName) {
+        return refreshImage(player, image, sourceName, false);
+    }
+
+    /**
      * Re-read the given source name from disk and re-render the image in place.
      * Uses delete-then-save with id reset so SQL and File backends both end up
      * with exactly one stored copy.
+     *
+     * @param resize Whether to re-render at the natural size of the source
+     *               file rather than the size the image is placed at.
      */
-    static boolean refreshImage(Player player, CustomImage image, String sourceName) {
+    static boolean refreshImage(Player player, CustomImage image,
+                                String sourceName, boolean resize) {
 
         File file;
         try {
@@ -255,7 +322,7 @@ final class UpdateCommand extends BaseCommand implements Listener {
             dm.delete(image);
             image.setId(-1);
             image.setImageName(sourceName);
-            image.rerender(bi);
+            image.rerender(bi, resize);
             dm.save(image);
             return true;
 
@@ -263,6 +330,17 @@ final class UpdateCommand extends BaseCommand implements Listener {
             Logger.severe(e);
             player.sendMessage("§cFailed to update §f" + sourceName);
             return false;
+        }
+    }
+
+    private static final class Pending {
+
+        final boolean resize;
+        final SessionToken token;
+
+        Pending(boolean resize, SessionToken token) {
+            this.resize = resize;
+            this.token = token;
         }
     }
 }
