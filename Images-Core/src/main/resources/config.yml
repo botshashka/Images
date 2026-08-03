@@ -17,6 +17,35 @@ show-distance: 64
 # Image sections beyond this range will be hidden from players
 hide-distance: 128
 
+# Renders the placed images onto a BlueMap web map as actual textured
+# surfaces in the 3D view. Only used when BlueMap is installed.
+#
+# The images are exported as textures grouped into square cells of the world
+# and only the cells near the camera are ever downloaded and drawn, so the
+# cost in the browser is set by how many images are in view rather than by
+# how many exist.
+bluemap:
+  enabled: true
+  # The size, in pixels, each map (item frame) of an image is rendered at on
+  # the web map. In game each of them is 128 pixels; lowering this makes the
+  # textures the browser has to download and hold much smaller.
+  resolution: 64
+  # Images further than this many blocks from the camera are not rendered.
+  view-distance: 512
+  # The size, in blocks, of the cells that images are grouped into for
+  # loading. Larger cells mean fewer, bigger downloads.
+  cell-size: 512
+  # The maximum size, in pixels, of the texture atlases that images are
+  # packed into.
+  page-size: 2048
+  # The maximum number of texture atlases to keep loaded in the browser at
+  # once. This is the cap on how much graphics memory the images can use;
+  # the furthest ones are dropped first.
+  max-loaded-pages: 12
+  # Seconds between checks for images that have been added, changed or
+  # removed. The export only runs once the images have stopped changing.
+  refresh-interval: 30
+
 database:
   # The type of database that can be used
   # Options: MYSQL, SQLITE, FILE - Default: SQLITE

@@ -52,9 +52,14 @@ public class CustomImage implements Serializable {
 
     public static final UUID UNKNOWN_CREATOR = new UUID(
             -7650016060676093479L, -6847602434101430799L);
-    private static final int PIXELS_PER_FRAME = 128;
+    /**
+     * The width and height, in pixels, of the map held by a single
+     * item frame of an image.
+     */
+    public static final int PIXELS_PER_FRAME = 128;
 
     private transient int id = -1;
+    private transient int renders;
     private transient Location location;
 
     private final UUID creator;
@@ -194,28 +199,33 @@ public class CustomImage implements Serializable {
             return new int[] { 0, 0 };
         }
 
-        boolean flat = direction == BlockFace.UP || direction == BlockFace.DOWN;
-        boolean swapped;
-        if (flat) {
-            BlockFace face = LocationUtil.getCardinalDirection(location).getOppositeFace();
-            swapped = face == BlockFace.EAST || face == BlockFace.WEST;
-        } else {
-            swapped = direction == BlockFace.EAST || direction == BlockFace.WEST;
-        }
-
+        BlockFace[] axes = axes(direction, location);
         Set<Integer> across = new HashSet<>(), down = new HashSet<>();
         for (CustomImageSection section : this.sections.values()) {
 
             Location loc = section.getLocation();
-            across.add(swapped ? loc.getBlockZ() : loc.getBlockX());
-            if (flat) {
-                down.add(swapped ? loc.getBlockX() : loc.getBlockZ());
-            } else {
-                down.add(loc.getBlockY());
-            }
+            across.add(coordinateAlong(axes[0], loc));
+            down.add(coordinateAlong(axes[1], loc));
         }
 
-        return new int[] { across.size(), down.size() };
+        // Keep the recovered footprint so that the sections only ever have to
+        // be scanned once rather than on every query for the size
+        this.xSections = across.size();
+        this.ySections = down.size();
+        return new int[] { this.xSections, this.ySections };
+    }
+
+    /**
+     * The block coordinate of the given location along the single
+     * axis that the given direction runs on.
+     */
+    private static int coordinateAlong(BlockFace axis, Location location) {
+
+        if (axis.getModX() != 0) {
+            return location.getBlockX();
+        }
+
+        return axis.getModY() != 0 ? location.getBlockY() : location.getBlockZ();
     }
 
     /**
@@ -225,6 +235,75 @@ public class CustomImage implements Serializable {
      */
     public BlockFace getDirection() {
         return direction;
+    }
+
+    /**
+     * Get the {@link Location} of the first (top left) section of
+     * this image; the anchor that all sections are placed relative to.
+     *
+     * @return A copy of the location of this image.
+     */
+    public Location getLocation() {
+        return location.clone();
+    }
+
+    /**
+     * Get all of the {@link CustomImageSection sections} that
+     * make up this image.
+     *
+     * @return An unmodifiable view of the sections.
+     */
+    public Collection<CustomImageSection> getSections() {
+        return Collections.unmodifiableCollection(this.sections.values());
+    }
+
+    /**
+     * The number of times this image has been rendered since it was loaded.
+     * Consumers that mirror the rendered pixels can compare this against a
+     * previously seen value to tell whether the pixels may have changed.
+     *
+     * @return The number of times this image has been rendered.
+     */
+    public int getRenderCount() {
+        return renders;
+    }
+
+    /**
+     * The world directions that the X and Y axes of this image's pixels
+     * are laid out along.
+     * <p>
+     * The first element is the direction that the pixel X axis (left to right
+     * of the image) runs along and the second is the direction that the pixel
+     * Y axis (top to bottom) runs along. For images that are placed flat (i.e.
+     * facing {@link BlockFace#UP} or {@link BlockFace#DOWN}) this depends on
+     * the direction that the creator of the image was facing, which is stored
+     * in the yaw of the image location.
+     *
+     * @return The directions of the pixel X and Y axes.
+     */
+    public BlockFace[] axes() {
+        return axes(this.direction, this.location);
+    }
+
+    private static BlockFace[] axes(BlockFace direction, Location location) {
+
+        switch (direction) {
+            case NORTH:
+            case SOUTH:
+            case EAST:
+            case WEST:
+                return new BlockFace[] { LocationUtil.rotateLeft(direction, 4), BlockFace.DOWN };
+            case UP:
+            case DOWN:
+
+                // Flat images are laid out relative to the direction the creator
+                // was facing when they placed it, which is kept in the yaw
+                BlockFace face = LocationUtil.getCardinalDirection(location).getOppositeFace();
+                return new BlockFace[] { LocationUtil.rotateLeft(face, 4),
+                        direction == BlockFace.UP ? face : face.getOppositeFace() };
+            default:
+                throw new IllegalStateException("Invalid direction " + direction);
+        }
     }
 
     /**
@@ -349,22 +428,21 @@ public class CustomImage implements Serializable {
     private void update(BufferedImage image, int forcedX, int forcedY) {
 
         int rotation;
-        BlockFace face;
         Set<Player> players = this.destroy();
         switch (direction) {
             case UP:
-                face = LocationUtil.getCardinalDirection(location).getOppositeFace();
-                rotation = (int) (LocationUtil.getDifference(BlockFace.SOUTH, face) / 90);
+                rotation = (int) (LocationUtil.getDifference(BlockFace.SOUTH,
+                        LocationUtil.getCardinalDirection(location).getOppositeFace()) / 90);
                 break;
             case DOWN:
-                face = LocationUtil.getCardinalDirection(location).getOppositeFace();
-                rotation = (int) (LocationUtil.getDifference(face, BlockFace.SOUTH) / 90);
+                rotation = (int) (LocationUtil.getDifference(
+                        LocationUtil.getCardinalDirection(location).getOppositeFace(),
+                        BlockFace.SOUTH) / 90);
                 break;
             case NORTH:
             case SOUTH:
             case EAST:
             case WEST:
-                face = BlockFace.SELF;
                 rotation = 0;
                 break;
             default:
@@ -376,62 +454,17 @@ public class CustomImage implements Serializable {
         image = resize(image, xSections, ySections);
         this.xSections = xSections;
         this.ySections = ySections;
+        BlockFace[] axes = axes(direction, location);
+        BlockFace across = axes[0], down = axes[1];
         for (int x = 0; x < xSections; x++) {
 
             for (int y = 0; y < ySections; y++) {
 
-                Location loc = location.clone();
-                switch (direction) {
-                    case UP:
-
-                        switch (face) {
-                            case NORTH:
-                                loc.add(-x, 0, -y);
-                                break;
-                            case SOUTH:
-                                loc.add(x, 0, y);
-                                break;
-                            case EAST:
-                                loc.add(y, 0, -x);
-                                break;
-                            case WEST:
-                                loc.add(-y, 0, x);
-                                break;
-                        }
-
-                        break;
-                    case DOWN:
-
-                        switch (face) {
-                            case NORTH:
-                                loc.add(-x, 0, y);
-                                break;
-                            case SOUTH:
-                                loc.add(x, 0, -y);
-                                break;
-                            case EAST:
-                                loc.add(-y, 0, -x);
-                                break;
-                            case WEST:
-                                loc.add(y, 0, x);
-                                break;
-                        }
-
-                        break;
-                    case NORTH:
-                        loc.add(-x, -y, 0);
-                        break;
-                    case SOUTH:
-                        loc.add(x, -y, 0);
-                        break;
-                    case EAST:
-                        loc.add(0, -y, -x);
-                        break;
-                    case WEST:
-                        loc.add(0, -y, x);
-                        break;
-                }
-
+                Location loc = location.clone().add(
+                        across.getModX() * x + down.getModX() * y,
+                        across.getModY() * x + down.getModY() * y,
+                        across.getModZ() * x + down.getModZ() * y
+                );
                 CustomImageSection section = new CustomImageSection(loc, direction,
                         rotation, image.getSubimage(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
                         PIXELS_PER_FRAME, PIXELS_PER_FRAME));
@@ -439,6 +472,7 @@ public class CustomImage implements Serializable {
             }
         }
 
+        this.renders++;
         for (Player player : players) {
             this.refresh(player, player.getLocation());
         }

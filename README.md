@@ -8,6 +8,36 @@ TODO basic description of plugin use
 
 Images is open source! We welcome contributions; the project is licensed using the MIT License.
 
+BlueMap
+-------
+
+If [BlueMap](https://bluemap.bluecolored.de) is installed, the placed images are
+also rendered onto the web map as real textured surfaces in the 3D view, in the
+same position, size and orientation they hang in the world.
+
+Nothing about the images exists in the world data — they are item frames and maps
+that are sent to players directly — so they are exported as textures and geometry
+which a small script, registered with the web app, draws into the scene.
+
+The images are grouped into square cells of the world and the images of each cell
+are packed into as few texture atlases as they fit into. Only the cells near the
+camera are ever downloaded, held on the GPU or drawn, and every image in a cell
+that shares an atlas is drawn as a single mesh, so the cost in the browser is set
+by how many images are in view rather than by how many exist. Thousands of images
+across a server are fine.
+
+Some notes:
+
+* The pixels come from the maps that are sent to players, so the web map shows
+  exactly what is visible in game, including the map color palette.
+* The images are drawn unlit, like BlueMap's own markers, so they are not shaded
+  by world lighting.
+* Exporting only runs once the images have stopped changing, so bulk commands
+  result in a single export rather than one per image.
+* Everything is configurable under `bluemap` in `config.yml`, including the
+  resolution the images are exported at, how far they are rendered and how much
+  graphics memory they are allowed to use.
+
 Compiling
 ---------
 

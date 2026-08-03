@@ -24,6 +24,7 @@
 package com.andavin.images;
 
 import com.andavin.images.PacketListener.ImageListener;
+import com.andavin.images.bluemap.BlueMapIntegration;
 import com.andavin.images.command.CommandRegistry;
 import com.andavin.images.data.DataManager;
 import com.andavin.images.data.FileDataManager;
@@ -38,6 +39,7 @@ import java.util.stream.Stream;
 import org.apache.commons.lang.StringUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -85,7 +87,7 @@ public class Images extends JavaPlugin implements Listener {
      */
 
     private static final CustomImage[] EMPTY_IMAGES_ARRAY = new CustomImage[0];
-    private boolean protocolLib;
+    private boolean protocolLib, blueMap;
     private static Images instance;
     private static File imagesDirectory;
     private static DataManager dataManager;
@@ -165,6 +167,15 @@ public class Images extends JavaPlugin implements Listener {
             CommandRegistry.registerCommands();
         }, 40L);
 
+        // Guarded here rather than within the integration so that none of the
+        // classes that reference the BlueMap API are ever loaded without it
+        ConfigurationSection blueMapConfig = config.getConfigurationSection("bluemap");
+        this.blueMap = (blueMapConfig == null || blueMapConfig.getBoolean("enabled", true)) &&
+                Bukkit.getPluginManager().getPlugin("BlueMap") != null;
+        if (this.blueMap) {
+            BlueMapIntegration.enable(blueMapConfig);
+        }
+
         Scheduler.repeatAsync(() -> {
 
             try {
@@ -183,6 +194,14 @@ public class Images extends JavaPlugin implements Listener {
             } catch (ConcurrentModificationException ignored) {
             }
         }, 200, 30);
+    }
+
+    @Override
+    public void onDisable() {
+
+        if (this.blueMap) {
+            BlueMapIntegration.disable();
+        }
     }
 
     @EventHandler

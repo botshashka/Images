@@ -131,6 +131,30 @@ public class CustomImageSection implements Serializable {
     }
 
     /**
+     * Write the pixels of this section into the given array, translating
+     * each map color through the given palette.
+     * <p>
+     * This exists so that anything mirroring the rendered pixels can read
+     * them without {@link #getPixels() copying} all 16KB of them first.
+     *
+     * @param destination The array to write the colors into.
+     * @param offset The index to write the first row at.
+     * @param stride The number of entries per row of the destination.
+     * @param palette The colors to translate each map color byte through.
+     */
+    public void writeColors(int[] destination, int offset, int stride, int[] palette) {
+
+        for (int row = 0; row < CustomImage.PIXELS_PER_FRAME; row++) {
+
+            int source = row * CustomImage.PIXELS_PER_FRAME;
+            int target = offset + row * stride;
+            for (int column = 0; column < CustomImage.PIXELS_PER_FRAME; column++) {
+                destination[target + column] = palette[this.pixels[source + column] & 0xFF];
+            }
+        }
+    }
+
+    /**
      * Show this image section to the given player.
      *
      * @param player The player to show to.
