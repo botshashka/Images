@@ -25,6 +25,8 @@ package com.andavin.images;
 
 import com.andavin.images.PacketListener.ImageListener;
 import com.andavin.images.bluemap.BlueMapIntegration;
+import com.andavin.images.api.LiveImageRegistry;
+import com.andavin.images.api.LiveImages;
 import com.andavin.images.command.CommandRegistry;
 import com.andavin.images.data.DataManager;
 import com.andavin.images.data.FileDataManager;
@@ -47,6 +49,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.*;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import static com.andavin.reflect.Reflection.setFieldValue;
@@ -166,6 +169,12 @@ public class Images extends JavaPlugin implements Listener {
             Logger.info("Loaded {} images...", IMAGES.size());
             CommandRegistry.registerCommands();
         }, 40L);
+
+        // Other plugins own images through this and keep them painted;
+        // registered before their onEnable runs so a plugin that depends
+        // on Images can look the service up as soon as it starts.
+        Bukkit.getServicesManager().register(LiveImages.class, new LiveImageRegistry(),
+                this, ServicePriority.Normal);
 
         // Guarded here rather than within the integration so that none of the
         // classes that reference the BlueMap API are ever loaded without it
@@ -460,6 +469,23 @@ public class Images extends JavaPlugin implements Listener {
     }
 
     /**
+     * Add a {@link CustomImage#isLive() live} {@link CustomImage} to the
+     * image storage without saving it to the database.
+     * <p>
+     * A live image's pixels are a pure function of the owning plugin's
+     * data, which registers it again on every startup; storing what it
+     * currently says would only be a stale copy.
+     *
+     * @param image The live image to add.
+     */
+    public static void addLiveImage(CustomImage image) {
+
+        synchronized (IMAGES) {
+            IMAGES.add(image);
+        }
+    }
+
+    /**
      * Add all of the given images to the image storage,
      * but do not save them to the database.
      *
@@ -482,7 +508,14 @@ public class Images extends JavaPlugin implements Listener {
     public static boolean removeImage(CustomImage image) {
 
         synchronized (IMAGES) {
-            dataManager.delete(image);
+
+            // A live image was never saved; asking the database to delete
+            // it would fail on the SQL backends, which refuse an image
+            // that has no row.
+            if (!image.isLive()) {
+                dataManager.delete(image);
+            }
+
             return IMAGES.remove(image);
         }
     }
