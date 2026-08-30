@@ -111,6 +111,13 @@ class MapHelper extends com.andavin.images.MapHelper {
     }
 
     @Override
+    protected void updateMapData(Player player, int mapId, byte[] pixels) {
+        ((CraftPlayer) player).getHandle().connection.send(new ClientboundMapItemDataPacket(
+                new MapId(mapId), (byte) 3, false,
+                emptyList(), new MapItemSavedData.MapPatch(0, 0, 128, 128, pixels)));
+    }
+
+    @Override
     protected void destroyMap(Player player, int[] frameIds) {
         ((CraftPlayer) player).getHandle().connection.send(new ClientboundRemoveEntitiesPacket(frameIds));
     }

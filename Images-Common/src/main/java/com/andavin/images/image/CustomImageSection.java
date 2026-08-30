@@ -24,6 +24,7 @@
 package com.andavin.images.image;
 
 import com.andavin.images.MapHelper;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
@@ -33,6 +34,7 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
@@ -152,6 +154,37 @@ public class CustomImageSection implements Serializable {
                 destination[target + column] = palette[this.pixels[source + column] & 0xFF];
             }
         }
+    }
+
+    /**
+     * Replace this section's pixels and resend them to everyone the
+     * section is currently shown to.
+     * <p>
+     * The frame and map IDs stay exactly as they are: the only packet
+     * sent is the map data itself, and only when the pixels actually
+     * differ. Players the section is not shown to get nothing and see
+     * the new content when they next come into range.
+     *
+     * @param newPixels The pixels to repaint with; the same 128x128
+     *                  layout that {@link MapHelper#getPixels} produces.
+     * @return Whether anything changed and was sent.
+     */
+    boolean repaint(byte[] newPixels) {
+
+        if (Arrays.equals(this.pixels, newPixels)) {
+            return false;
+        }
+
+        System.arraycopy(newPixels, 0, this.pixels, 0, this.pixels.length);
+        for (UUID id : this.shown) {
+
+            Player player = Bukkit.getPlayer(id);
+            if (player != null) {
+                MapHelper.updateMap(player, this.mapId, this.pixels);
+            }
+        }
+
+        return true;
     }
 
     /**

@@ -91,6 +91,22 @@ public abstract class MapHelper implements Versioned {
     }
 
     /**
+     * Send new pixels for a map that the given player has already been
+     * shown, leaving the item frame and the map ID untouched.
+     * <p>
+     * This is the repaint half of {@link #createMap}: one map data packet
+     * and nothing else, so the frame entity is never destroyed and there
+     * is no flicker while the content changes.
+     *
+     * @param player The player to send the new pixels to.
+     * @param mapId The ID of the map to update.
+     * @param pixels The pixels to show on the map.
+     */
+    public static void updateMap(Player player, int mapId, byte[] pixels) {
+        BRIDGE.updateMapData(player, mapId, pixels);
+    }
+
+    /**
      * Transition the given {@link BufferedImage} into
      * bytes that each represent a pixel color.
      *
@@ -149,4 +165,20 @@ public abstract class MapHelper implements Versioned {
      * @return The pixels for the image.
      */
     protected abstract byte[] createPixels(BufferedImage image);
+
+    /**
+     * Send new pixels for a map the player has already been shown,
+     * without touching the item frame that holds it.
+     * <p>
+     * Not abstract so that version modules that predate repainting
+     * still compile; only versions that support it override this.
+     *
+     * @param player The player to send the new pixels to.
+     * @param mapId The ID of the map to update.
+     * @param pixels The pixels to show on the map.
+     */
+    protected void updateMapData(Player player, int mapId, byte[] pixels) {
+        throw new UnsupportedOperationException(
+                "repainting maps in place is not supported on this server version");
+    }
 }

@@ -61,6 +61,13 @@ public class CustomImage implements Serializable {
     private transient int id = -1;
     private transient int renders;
     private transient Location location;
+    /**
+     * Whether this image is owned by another plugin and lives only as
+     * long as that plugin keeps it registered. A live image is never
+     * written to the database: its pixels are a pure function of that
+     * plugin's data, which re-registers it on every startup.
+     */
+    private transient boolean live;
 
     private final UUID creator;
     private String imageName;
@@ -130,6 +137,69 @@ public class CustomImage implements Serializable {
 
     public void setImageName(String imageName) {
         this.imageName = imageName;
+    }
+
+    public boolean isLive() {
+        return live;
+    }
+
+    public void setLive(boolean live) {
+        this.live = live;
+    }
+
+    /**
+     * Repaint this image from the given {@link BufferedImage} without
+     * touching its item frames.
+     * <p>
+     * Where {@link #rerender(BufferedImage)} destroys every section and
+     * spawns new frames with new map IDs, this keeps all of them and sends
+     * one map data packet per section whose pixels actually changed, to the
+     * players those sections are currently shown to. A one-band change to a
+     * tall image costs one packet; an identical image costs nothing at all.
+     * <p>
+     * The render count is bumped whenever anything changed, so consumers
+     * mirroring the pixels (the BlueMap export) see the repaint too.
+     *
+     * @param image The image to repaint from; scaled to the placed footprint.
+     * @return Whether any section changed.
+     */
+    public boolean repaint(BufferedImage image) {
+
+        int[] size = this.placedSize();
+        if (size[0] == 0 || this.sections.isEmpty()) {
+            // Nothing is placed to repaint; fall back to a full render.
+            this.rerender(image);
+            return true;
+        }
+
+        image = resize(image, size[0], size[1]);
+        BlockFace[] axes = this.axes();
+        boolean changed = false;
+        for (CustomImageSection section : this.sections.values()) {
+
+            // Which cell of the grid this section is: its offset from the
+            // anchor along each axis, which is how update() laid them out.
+            Location loc = section.getLocation();
+            int dx = loc.getBlockX() - this.location.getBlockX();
+            int dy = loc.getBlockY() - this.location.getBlockY();
+            int dz = loc.getBlockZ() - this.location.getBlockZ();
+            int x = dx * axes[0].getModX() + dy * axes[0].getModY() + dz * axes[0].getModZ();
+            int y = dx * axes[1].getModX() + dy * axes[1].getModY() + dz * axes[1].getModZ();
+            if (x < 0 || size[0] <= x || y < 0 || size[1] <= y) {
+                continue;
+            }
+
+            byte[] pixels = MapHelper.getPixels(image.getSubimage(
+                    x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
+                    PIXELS_PER_FRAME, PIXELS_PER_FRAME));
+            changed |= section.repaint(pixels);
+        }
+
+        if (changed) {
+            this.renders++;
+        }
+
+        return changed;
     }
 
     /**
