@@ -30,7 +30,8 @@ bluemap:
   # the web map. In game each of them is 128 pixels; lowering this makes the
   # textures the browser has to download and hold much smaller.
   resolution: 64
-  # Images further than this many blocks from the camera are not rendered.
+  # Images further than this many blocks from the point the view is centred on
+  # are not rendered.
   view-distance: 512
   # The size, in blocks, of the cells that images are grouped into for
   # loading. Larger cells mean fewer, bigger downloads.

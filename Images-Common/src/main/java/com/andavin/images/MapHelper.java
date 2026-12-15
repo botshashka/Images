@@ -170,8 +170,8 @@ public abstract class MapHelper implements Versioned {
      * Send new pixels for a map the player has already been shown,
      * without touching the item frame that holds it.
      * <p>
-     * Not abstract so that version modules that predate repainting
-     * still compile; only versions that support it override this.
+     * Not abstract: a version module that cannot do this refuses at run
+     * time rather than breaking the build for every other one.
      *
      * @param player The player to send the new pixels to.
      * @param mapId The ID of the map to update.

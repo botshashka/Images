@@ -175,6 +175,9 @@ public class CustomImage implements Serializable {
         image = resize(image, size[0], size[1]);
         BlockFace[] axes = this.axes();
         boolean changed = false;
+        // Reused across sections: one frame of source pixels, read to decide whether the
+        // palette pass is worth running at all.
+        int[] source = new int[PIXELS_PER_FRAME * PIXELS_PER_FRAME];
         for (CustomImageSection section : this.sections.values()) {
 
             // Which cell of the grid this section is: its offset from the
@@ -189,10 +192,21 @@ public class CustomImage implements Serializable {
                 continue;
             }
 
+            // Quantising is the expensive half of a repaint - a palette match per pixel, 16K
+            // of them per section - and a repaint typically changes one band of a sign and
+            // leaves the rest identical. Comparing the source first skips those outright.
+            image.getRGB(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
+                    PIXELS_PER_FRAME, PIXELS_PER_FRAME, source, 0, PIXELS_PER_FRAME);
+            int hash = Arrays.hashCode(source);
+            if (section.holdsSource(hash)) {
+                continue;
+            }
+
             byte[] pixels = MapHelper.getPixels(image.getSubimage(
                     x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
                     PIXELS_PER_FRAME, PIXELS_PER_FRAME));
             changed |= section.repaint(pixels);
+            section.sourcePainted(hash);
         }
 
         if (changed) {
@@ -256,8 +270,14 @@ public class CustomImage implements Serializable {
      * The size of this image in frames as {@code {x, y}} or {@code {0, 0}} if
      * it cannot be determined and the source image's natural size should be
      * used instead.
+     * <p>
+     * Synchronized because recovering the size of an image placed before it
+     * was persisted walks the sections and caches what it finds: the BlueMap
+     * export asks for the size off the main thread, and reading a half
+     * rebuilt section map would cache a footprint that truncates the image
+     * for good.
      */
-    private int[] placedSize() {
+    private synchronized int[] placedSize() {
 
         if (this.xSections > 0 && this.ySections > 0) {
             return new int[] { this.xSections, this.ySections };

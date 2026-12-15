@@ -43,8 +43,9 @@
     var RELOAD_INTERVAL = 60000;
     /**
      * Milliseconds to wait before asking again for something that could not be
-     * fetched. The server swaps the whole asset directory into place when it
-     * exports, so anything requested in that moment simply is not there yet.
+     * fetched. The assets exist before anything names them and are only
+     * removed once nothing does, so a failure means the server has not
+     * exported yet, or the web root is briefly unreadable.
      */
     var RETRY_INTERVAL = 5000;
 
@@ -213,24 +214,23 @@
 
     function loadCell(cell, key) {
 
-        // Captured so that a response arriving after the map or the version
-        // changed can never be applied, and never builds a URL that mixes the
-        // new world with the previous one's cell and page names
+        // Captured so that a response arriving after the map changed can never
+        // be applied, and never builds a URL that mixes the new world with the
+        // previous one's cell and page names
         var directory = worldDirectory;
-        var version = index.v;
         var token = generation;
         var base = ASSETS + directory + "/";
         var entry = { group: new THREE.Group(), disposed: false };
 
         cells.set(key, entry);
-        json(base + cell.f + ".json?v=" + version).then(function (data) {
+        json(base + cell.f + ".json").then(function (data) {
 
             if (entry.disposed || token !== generation) {
                 return;
             }
 
             return Promise.all(data.pages.map(function (page, i) {
-                return texture(base + page.f + "?v=" + version).then(function (map) {
+                return texture(base + page.f).then(function (map) {
 
                     if (entry.disposed || token !== generation) {
                         map.dispose();
@@ -317,7 +317,13 @@
             return;
         }
 
-        var position = bluemap.mapViewer.camera.position;
+        // What the viewer is looking at, not where the camera is. In the flat
+        // map view the camera sits directly above the target at the zoom
+        // distance, so its altitude alone exceeds the view distance at any
+        // ordinary zoom and every cell would read as far away.
+        var controls = bluemap.mapViewer.controlsManager;
+        var position = controls && controls.position
+            ? controls.position : bluemap.mapViewer.camera.position;
         var visible = [];
         for (var i = 0; i < world.cells.length; i++) {
 
@@ -383,8 +389,7 @@
 
     /**
      * Switch to the images of the map that is currently being viewed, retrying
-     * if they cannot be fetched; the server replaces its whole asset directory
-     * when it exports, so a request can land in the moment where it is gone.
+     * if they cannot be fetched.
      */
     function switchMap() {
 
@@ -432,7 +437,7 @@
     function poll() {
         json(ASSETS + "index.json?t=" + Date.now()).then(function (data) {
 
-            if (!index || data.v === index.v) {
+            if (index && data.v === index.v) {
                 return;
             }
 
@@ -445,11 +450,19 @@
             unloadAll();
             switchMap();
         }).catch(function () {
-            // The assets are being swapped out or BlueMap is reloading;
-            // the next poll will pick them up
+            // BlueMap is reloading, or the web root is briefly unreadable;
+            // the next poll will pick the assets up
         });
     }
 
+    /**
+     * Attach to the web app and start watching for images.
+     *
+     * <p>The index is fetched separately from everything else and simply
+     * retried: the server has not necessarily exported anything by the time
+     * the first person opens the map, and a page that gave up on that first
+     * fetch would show no images at all until it was reloaded by hand.
+     */
     function init(app) {
 
         if (started) {
@@ -459,15 +472,24 @@
         started = true;
         bluemap = app;
         THREE = window.BlueMap.Three;
-        return json(ASSETS + "index.json?t=" + Date.now()).then(function (data) {
+        root = new THREE.Group();
+        bluemap.mapViewer.markers.add(root);
+        bluemap.events.addEventListener("bluemapMapChanged", switchMap);
+        bluemap.events.addEventListener("bluemapCameraMoved", scheduleUpdate);
+        setInterval(poll, RELOAD_INTERVAL);
+        loadIndex();
+        return Promise.resolve();
+    }
+
+    function loadIndex() {
+        json(ASSETS + "index.json?t=" + Date.now()).then(function (data) {
 
             index = data;
-            root = new THREE.Group();
-            bluemap.mapViewer.markers.add(root);
-            bluemap.events.addEventListener("bluemapMapChanged", switchMap);
-            bluemap.events.addEventListener("bluemapCameraMoved", scheduleUpdate);
-            setInterval(poll, RELOAD_INTERVAL);
             switchMap();
+        }).catch(function (e) {
+
+            console.warn("[Images] waiting for the image index", e);
+            setTimeout(loadIndex, RETRY_INTERVAL);
         });
     }
 

@@ -33,7 +33,6 @@ import de.bluecolored.bluemap.api.BlueMapAPI;
 import de.bluecolored.bluemap.api.BlueMapMap;
 import de.bluecolored.bluemap.api.BlueMapWorld;
 import org.bukkit.Bukkit;
-import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.scheduler.BukkitTask;
@@ -43,8 +42,8 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -64,31 +63,47 @@ public final class BlueMapIntegration {
     static final String SCRIPT_NAME = "images3d.js";
     private static final String ASSET_PATH = "assets/images3d";
     private static final long TICKS_PER_SECOND = 20L;
-    /**
-     * Stands in for the hash of an image that cannot be read right now, which
-     * in practice means its world has been unloaded. Using a fixed value keeps
-     * it out of the export until the world comes back rather than failing the
-     * whole cycle and freezing every other world along with it.
-     */
-    private static final long UNAVAILABLE = 0x5D_EA_DB_EE_FL;
+    /** How long {@link #disable()} waits for an export already under way to finish. */
+    private static final long DRAIN_MILLIS = 5000L;
 
     private static BlueMapIntegration instance;
 
     private byte[] script;
     private BukkitTask task;
-    private volatile BlueMapAPI api;
-    private volatile boolean installed, disabled;
-    private volatile long lastSignature = Long.MIN_VALUE, exportedSignature = Long.MIN_VALUE;
-    private final AtomicLong generation = new AtomicLong();
+    /**
+     * The API handle and the generation it belongs to, replaced together so
+     * that a reload landing mid-export cannot be mistaken for the same one.
+     */
+    private volatile Session session;
+    private volatile boolean disabled;
+    private BlueMapExporter exporter;
+    private Path exporterRoot;
+    private long exporterGeneration = Long.MIN_VALUE;
     private final AtomicBoolean exporting = new AtomicBoolean();
     private final Settings settings;
     private final long interval;
     private final Consumer<BlueMapAPI> onEnable = this::enabled;
-    private final Consumer<BlueMapAPI> onDisable = api -> this.api = null;
+    private final Consumer<BlueMapAPI> onDisable = api -> this.session = null;
 
     private BlueMapIntegration(Settings settings, long interval) {
         this.settings = settings;
         this.interval = interval;
+    }
+
+    /**
+     * One run of BlueMap: its API handle, whether the script has been put in
+     * place for it, and a number that tells it apart from the run before.
+     */
+    private static final class Session {
+
+        private final BlueMapAPI api;
+        private final long generation;
+        private volatile boolean installed;
+
+        Session(BlueMapAPI api, long generation) {
+            this.api = api;
+            this.generation = generation;
+        }
     }
 
     /**
@@ -127,14 +142,35 @@ public final class BlueMapIntegration {
         if (instance != null) {
 
             instance.disabled = true;
-            instance.api = null;
+            instance.session = null;
             if (instance.task != null) {
                 instance.task.cancel();
             }
 
             BlueMapAPI.unregisterListener(instance.onEnable);
             BlueMapAPI.unregisterListener(instance.onDisable);
+            // Cancelling the task does not interrupt a run already under way,
+            // and letting a second integration start while the first is still
+            // writing would have the two of them exporting the same assets
+            instance.drain();
             instance = null;
+        }
+    }
+
+    /**
+     * Wait, briefly, for an export already under way to finish.
+     */
+    private void drain() {
+
+        long deadline = System.currentTimeMillis() + DRAIN_MILLIS;
+        while (this.exporting.get() && System.currentTimeMillis() < deadline) {
+
+            try {
+                Thread.sleep(25L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
         }
     }
 
@@ -164,11 +200,13 @@ public final class BlueMapIntegration {
         // BlueMap may have been reloaded, in which case the assets it was
         // serving are gone and the script has to be installed and everything
         // written again from scratch
-        this.installed = false;
-        this.generation.incrementAndGet();
-        this.exportedSignature = Long.MIN_VALUE;
-        this.api = api;
-        this.install(api);
+        Session previous = this.session;
+        Session current = new Session(api, previous == null ? 0 : previous.generation + 1);
+        this.session = current;
+        // Only ever from inside this consumer: BlueMap does not support
+        // registering a script at any other time, and doing it from the
+        // refresh would write assets that no page ever loads
+        this.install(current);
     }
 
     /**
@@ -178,34 +216,36 @@ public final class BlueMapIntegration {
      *
      * @return Whether the script is in place.
      */
-    private boolean install(BlueMapAPI api) {
+    private void install(Session session) {
 
         try {
 
-            Path root = api.getWebApp().getWebRoot().resolve(ASSET_PATH);
+            Path root = session.api.getWebApp().getWebRoot().resolve(ASSET_PATH);
             Files.createDirectories(root);
             Files.write(root.resolve(SCRIPT_NAME), this.script);
-            api.getWebApp().registerScript(ASSET_PATH + '/' + SCRIPT_NAME);
-            this.installed = true;
-            return true;
+            session.api.getWebApp().registerScript(ASSET_PATH + '/' + SCRIPT_NAME);
+            session.installed = true;
         } catch (IOException e) {
-            Logger.severe(e, "Failed to install the BlueMap web app script; retrying shortly");
-            return false;
+            // Registering the script is only supported from inside the enable
+            // consumer, so there is nothing useful to retry from the refresh:
+            // exporting assets no page will load would only look like success
+            Logger.severe(e, "Failed to install the BlueMap web app script, so images will not "
+                    + "be drawn on the web map. Fix the web root and run /bluemap reload");
         }
     }
 
     /**
-     * Export the images if any of them have changed since the last export.
+     * Export whatever has changed since the last pass.
      * <p>
-     * Exporting thousands of images is not free, so it is only done once the
-     * images have stopped changing; that way a bulk command that adds a few
-     * hundred images at once results in a single export rather than one for
-     * every image that it adds.
+     * The exporter decides that per cell of the world, so this runs on every
+     * interval and costs a hash per cell when nothing has moved. Deciding it
+     * for the server as a whole is what used to starve the export outright on
+     * a map holding an image that repaints faster than the interval.
      */
     private void refresh() {
 
-        BlueMapAPI api = this.api;
-        if (api == null || this.disabled) {
+        Session session = this.session;
+        if (session == null || this.disabled || !session.installed) {
             return;
         }
 
@@ -218,33 +258,24 @@ public final class BlueMapIntegration {
 
         try {
 
-            if (!this.installed && !this.install(api)) {
-                return;
+            Path root = session.api.getWebApp().getWebRoot().resolve(ASSET_PATH);
+            if (this.exporter == null || !root.equals(this.exporterRoot)
+                    || session.generation != this.exporterGeneration) {
+                // A reload throws the whole web root away, so nothing this
+                // exporter believes it wrote is there any more
+                this.exporter = new BlueMapExporter(root, this.settings);
+                this.exporterRoot = root;
+                this.exporterGeneration = session.generation;
             }
 
             List<CustomImage> images = Images.getMatchingImages(image -> true);
-            long signature = signature(images);
-            if (signature == this.exportedSignature) {
-                this.lastSignature = signature;
-                return;
-            }
-
-            if (signature != this.lastSignature) {
-                this.lastSignature = signature; // Still changing; wait for it to settle
-                return;
-            }
-
-            long generation = this.generation.get();
-            Path root = api.getWebApp().getWebRoot().resolve(ASSET_PATH);
+            Map<String, List<String>> maps = maps(session.api, images);
             long start = System.currentTimeMillis();
-            int exported = new BlueMapExporter(root, this.script, this.settings)
-                    .export(byWorld(images), maps(api, images), signature);
-            if (generation == this.generation.get() && !this.disabled) {
-                this.exportedSignature = signature;
+            int exported = this.exporter.export(byWorld(images), maps);
+            if (exported > 0) {
+                Logger.info("Rendered {} images onto the BlueMap web map in {}ms",
+                        exported, System.currentTimeMillis() - start);
             }
-
-            Logger.info("Rendered {} images onto the BlueMap web map in {}ms",
-                    exported, System.currentTimeMillis() - start);
         } catch (Throwable e) {
             // Never let this kill the repeating task; the next run will retry
             Logger.severe(e, "Failed to export images for BlueMap");
@@ -267,20 +298,45 @@ public final class BlueMapIntegration {
         return byWorld;
     }
 
-    private static Map<String, List<String>> maps(BlueMapAPI api, List<CustomImage> images) {
+    /**
+     * The IDs of the BlueMap maps rendering each world the images are in.
+     * <p>
+     * The worlds themselves are resolved on the main thread: the server's
+     * world list is not safe to read from the export thread, and a world
+     * loading or unloading during the read answers with nothing, which would
+     * quietly drop every image in it from the map.
+     */
+    private static Map<String, List<String>> maps(BlueMapAPI api, List<CustomImage> images)
+            throws InterruptedException, ExecutionException {
 
-        Map<String, List<String>> maps = new HashMap<>();
+        Set<String> names = new LinkedHashSet<>();
         for (CustomImage image : images) {
 
             String name = worldName(image);
-            if (name == null || maps.containsKey(name)) {
-                continue;
+            if (name != null) {
+                names.add(name);
+            }
+        }
+
+        Map<String, World> worlds = Bukkit.getScheduler().callSyncMethod(Images.getInstance(), () -> {
+
+            Map<String, World> loaded = new LinkedHashMap<>();
+            for (String name : names) {
+
+                World world = Bukkit.getWorld(name);
+                if (world != null) {
+                    loaded.put(name, world);
+                }
             }
 
-            World world = Bukkit.getWorld(name);
-            Optional<BlueMapWorld> blueMapWorld = world != null ?
-                    api.getWorld(world) : Optional.empty();
+            return loaded;
+        }).get();
+
+        Map<String, List<String>> maps = new HashMap<>();
+        for (Map.Entry<String, World> entry : worlds.entrySet()) {
+
             List<String> ids = new ArrayList<>(2);
+            Optional<BlueMapWorld> blueMapWorld = api.getWorld(entry.getValue());
             if (blueMapWorld.isPresent()) {
 
                 for (BlueMapMap map : blueMapWorld.get().getMaps()) {
@@ -288,7 +344,7 @@ public final class BlueMapIntegration {
                 }
             }
 
-            maps.put(name, ids);
+            maps.put(entry.getKey(), ids);
         }
 
         return maps;
@@ -305,56 +361,6 @@ public final class BlueMapIntegration {
         } catch (RuntimeException e) {
             return null;
         }
-    }
-
-    /**
-     * A value that changes whenever anything that is exported about any
-     * image changes: where it is, how big it is, what it is called or how
-     * many times it has been rendered.
-     */
-    private static long signature(List<CustomImage> images) {
-
-        long signature = images.size();
-        for (CustomImage image : images) {
-            // Summed so that the order the images are stored in does not
-            // matter, but mixed first so that a change to one field cannot
-            // cancel out an equal and opposite change to another
-            signature += mix(hash(image));
-        }
-
-        return signature;
-    }
-
-    private static long hash(CustomImage image) {
-
-        try {
-
-            Location location = image.getLocation();
-            long hash = location.getWorld().getName().hashCode();
-            hash = hash * 31 + location.getBlockX();
-            hash = hash * 31 + location.getBlockY();
-            hash = hash * 31 + location.getBlockZ();
-            hash = hash * 31 + image.getDirection().ordinal();
-            hash = hash * 31 + image.getFrameWidth();
-            hash = hash * 31 + image.getFrameHeight();
-            hash = hash * 31 + image.getRenderCount();
-            return hash * 31 + image.getImageName().hashCode();
-        } catch (RuntimeException e) {
-            return UNAVAILABLE;
-        }
-    }
-
-    /**
-     * The SplitMix64 finalizer, which spreads a change to any single bit
-     * across the whole value.
-     */
-    private static long mix(long value) {
-
-        value ^= value >>> 30;
-        value *= 0xBF58476D1CE4E5B9L;
-        value ^= value >>> 27;
-        value *= 0x94D049BB133111EBL;
-        return value ^ value >>> 31;
     }
 
     private static int clamp(ConfigurationSection config, String key, int def, int min, int max) {

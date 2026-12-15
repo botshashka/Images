@@ -25,7 +25,6 @@ package com.andavin.images;
 
 import com.andavin.images.PacketListener.ImageListener;
 import com.andavin.images.bluemap.BlueMapIntegration;
-import com.andavin.images.api.LiveImageRegistry;
 import com.andavin.images.api.LiveImages;
 import com.andavin.images.command.CommandRegistry;
 import com.andavin.images.data.DataManager;
@@ -92,6 +91,7 @@ public class Images extends JavaPlugin implements Listener {
     private static final CustomImage[] EMPTY_IMAGES_ARRAY = new CustomImage[0];
     private boolean protocolLib, blueMap;
     private static Images instance;
+    private static LiveImageRegistry liveImages;
     private static File imagesDirectory;
     private static DataManager dataManager;
     private static final List<CustomImage> IMAGES = new ArrayList<>();
@@ -165,7 +165,10 @@ public class Images extends JavaPlugin implements Listener {
         }
 
         Scheduler.laterAsync(() -> {
-            IMAGES.addAll(dataManager.load());
+            List<CustomImage> loaded = dataManager.load();
+            synchronized (IMAGES) {
+                IMAGES.addAll(loaded);
+            }
             Logger.info("Loaded {} images...", IMAGES.size());
             CommandRegistry.registerCommands();
         }, 40L);
@@ -173,8 +176,10 @@ public class Images extends JavaPlugin implements Listener {
         // Other plugins own images through this and keep them painted;
         // registered before their onEnable runs so a plugin that depends
         // on Images can look the service up as soon as it starts.
-        Bukkit.getServicesManager().register(LiveImages.class, new LiveImageRegistry(),
+        liveImages = new LiveImageRegistry();
+        Bukkit.getServicesManager().register(LiveImages.class, liveImages,
                 this, ServicePriority.Normal);
+        Bukkit.getPluginManager().registerEvents(liveImages, this);
 
         // Guarded here rather than within the integration so that none of the
         // classes that reference the BlueMap API are ever loaded without it
@@ -480,6 +485,7 @@ public class Images extends JavaPlugin implements Listener {
      */
     public static void addLiveImage(CustomImage image) {
 
+        image.setLive(true);
         synchronized (IMAGES) {
             IMAGES.add(image);
         }
@@ -514,6 +520,10 @@ public class Images extends JavaPlugin implements Listener {
             // that has no row.
             if (!image.isLive()) {
                 dataManager.delete(image);
+            } else if (liveImages != null) {
+                // Removed through some other path than the API; the registry
+                // would otherwise keep answering for an image that is gone
+                liveImages.forget(image);
             }
 
             return IMAGES.remove(image);

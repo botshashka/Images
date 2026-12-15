@@ -32,8 +32,10 @@ Some notes:
   exactly what is visible in game, including the map color palette.
 * The images are drawn unlit, like BlueMap's own markers, so they are not shaded
   by world lighting.
-* Exporting only runs once the images have stopped changing, so bulk commands
-  result in a single export rather than one per image.
+* A cell is exported once its images have stopped changing, so bulk commands
+  result in a single export rather than one per image. Only the cells that
+  actually changed are rewritten, so an image that repaints continuously costs
+  its own cell and holds up nothing else.
 * Everything is configurable under `bluemap` in `config.yml`, including the
   resolution the images are exported at, how far they are rendered and how much
   graphics memory they are allowed to use.

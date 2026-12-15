@@ -35,9 +35,9 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.andavin.images.image.CustomImage.readLocation;
@@ -63,7 +63,13 @@ public class CustomImageSection implements Serializable {
 
     private transient Location location;
     private transient int frameId, mapId; // Should not be
-    transient Set<UUID> shown = new HashSet<>();
+    /**
+     * Hash of the source pixels this section was last painted from, or null until it has
+     * been painted at all. Compared before quantising a repaint's source: matching it means
+     * the palette pass would produce exactly the pixels already held.
+     */
+    private transient Integer sourceHash;
+    transient Set<UUID> shown = ConcurrentHashMap.newKeySet();
 
     CustomImageSection(Location location, BlockFace direction, int rotation, BufferedImage image) {
         this.rotation = rotation;
@@ -128,7 +134,7 @@ public class CustomImageSection implements Serializable {
      *
      * @return The pixels.
      */
-    public byte[] getPixels() {
+    public synchronized byte[] getPixels() {
         return pixels.clone();
     }
 
@@ -144,7 +150,7 @@ public class CustomImageSection implements Serializable {
      * @param stride The number of entries per row of the destination.
      * @param palette The colors to translate each map color byte through.
      */
-    public void writeColors(int[] destination, int offset, int stride, int[] palette) {
+    public synchronized void writeColors(int[] destination, int offset, int stride, int[] palette) {
 
         for (int row = 0; row < CustomImage.PIXELS_PER_FRAME; row++) {
 
@@ -169,18 +175,43 @@ public class CustomImageSection implements Serializable {
      *                  layout that {@link MapHelper#getPixels} produces.
      * @return Whether anything changed and was sent.
      */
+    /**
+     * Whether this section already holds what source pixels with this hash would paint.
+     *
+     * @param hash The hash of the source pixels a repaint would quantise.
+     * @return Whether the quantising can be skipped entirely.
+     */
+    boolean holdsSource(int hash) {
+        return this.sourceHash != null && this.sourceHash == hash;
+    }
+
+    /**
+     * Record which source this section was painted from, once it has been.
+     *
+     * @param hash The hash of the source pixels just painted.
+     */
+    void sourcePainted(int hash) {
+        this.sourceHash = hash;
+    }
+
     boolean repaint(byte[] newPixels) {
 
-        if (Arrays.equals(this.pixels, newPixels)) {
-            return false;
+        byte[] snapshot;
+        synchronized (this) {
+
+            if (Arrays.equals(this.pixels, newPixels)) {
+                return false;
+            }
+
+            System.arraycopy(newPixels, 0, this.pixels, 0, this.pixels.length);
+            snapshot = this.pixels.clone();
         }
 
-        System.arraycopy(newPixels, 0, this.pixels, 0, this.pixels.length);
         for (UUID id : this.shown) {
 
             Player player = Bukkit.getPlayer(id);
             if (player != null) {
-                MapHelper.updateMap(player, this.mapId, this.pixels);
+                MapHelper.updateMap(player, this.mapId, snapshot);
             }
         }
 
@@ -195,7 +226,7 @@ public class CustomImageSection implements Serializable {
     public void show(Player player) {
 
         if (this.shown.add(player.getUniqueId())) {
-            MapHelper.createMap(player, this.frameId, this.mapId, this.location, this.direction, this.rotation, this.pixels);
+            MapHelper.createMap(player, this.frameId, this.mapId, this.location, this.direction, this.rotation, this.getPixels());
         }
     }
 
@@ -221,6 +252,6 @@ public class CustomImageSection implements Serializable {
         this.location = readLocation(in);
         this.frameId = ID_COUNTER.getAndIncrement();
         this.mapId = MapHelper.getNextMapId(location.getWorld());
-        this.shown = new HashSet<>();
+        this.shown = ConcurrentHashMap.newKeySet();
     }
 }
