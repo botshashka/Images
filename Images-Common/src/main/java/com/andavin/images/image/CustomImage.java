@@ -236,7 +236,8 @@ public class CustomImage implements Serializable {
             // Quantising is the expensive half of a repaint - a palette match per pixel, 16K
             // of them per section and frame - and a repaint typically changes one band of a
             // sign and leaves the rest identical. Comparing the source first skips those
-            // outright, and frames whose source is identical are quantised once.
+            // outright; a frame whose source some frame was already painted from reuses its
+            // pixels; and frames whose source is identical are quantised once.
             int[][] sources = new int[count][];
             int[] hashes = new int[count];
             for (int frame = 0; frame < count; frame++) {
@@ -245,18 +246,18 @@ public class CustomImage implements Serializable {
                 hashes[frame] = Arrays.hashCode(sources[frame]);
             }
 
-            int hash = Arrays.hashCode(hashes);
-            if (section.holdsSource(hash)) {
+            if (section.holdsSource(hashes)) {
                 continue;
             }
 
             List<byte[]> pixels = new ArrayList<>(count);
             for (int frame = 0; frame < count; frame++) {
-                pixels.add(quantised(scaled, sources, pixels, frame, x, y));
+                byte[] held = section.paintedFrom(hashes[frame]);
+                pixels.add(held != null ? held : quantised(scaled, sources, pixels, frame, x, y));
             }
 
             changed |= section.repaint(pixels);
-            section.sourcePainted(hash);
+            section.sourcePainted(hashes);
         }
 
         this.frameCount = count;
@@ -658,10 +659,11 @@ public class CustomImage implements Serializable {
                 BufferedImage cell = image.getSubimage(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
                         PIXELS_PER_FRAME, PIXELS_PER_FRAME);
                 CustomImageSection section = new CustomImageSection(loc, direction, rotation, cell);
-                // Hashed the way repaint() hashes a one-frame source, so that a first repaint
-                // with the same pixels is recognised and not quantised again.
-                section.sourcePainted(Arrays.hashCode(new int[] { Arrays.hashCode(cell.getRGB(0, 0,
-                        PIXELS_PER_FRAME, PIXELS_PER_FRAME, null, 0, PIXELS_PER_FRAME)) }));
+                // Hashed the way repaint() hashes a frame's source, so that a first repaint
+                // with the same pixels - an animated image's frame 0 among them - is
+                // recognised and not quantised again.
+                section.sourcePainted(new int[] { Arrays.hashCode(cell.getRGB(0, 0,
+                        PIXELS_PER_FRAME, PIXELS_PER_FRAME, null, 0, PIXELS_PER_FRAME)) });
                 this.sections.put(section.getFrameId(), section);
             }
         }
