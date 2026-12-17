@@ -51,7 +51,7 @@ Each version module compiles against `org.spigotmc:spigot`, which is never publi
 repository and has to be installed into the local repository by
 [BuildTools](https://www.spigotmc.org/wiki/buildtools/) for every single version, for example:
 
-    java -jar BuildTools.jar --rev 26.2 --remapped
+    java -jar BuildTools.jar --rev 26.3 --remapped
 
 Since that is a lot of versions to build, the `modern` profile builds only the currently
 relevant versions (26.x) and needs just those installed:

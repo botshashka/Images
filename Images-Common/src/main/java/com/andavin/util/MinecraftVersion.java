@@ -193,6 +193,10 @@ public enum MinecraftVersion {
      */
     public static final MinecraftVersion CURRENT;
     private static final boolean PAPER;
+    private static final String[] PAPER_VERSION_SUFFIXES = {
+        ".build", // for incremental builds of paper
+        ".local" // for locally built jars
+    };
 
     static {
 
@@ -430,16 +434,19 @@ public enum MinecraftVersion {
             }
 
             String bukkitVersion = server.getBukkitVersion();
-            return matchVersion(bukkitVersion.substring(0, bukkitVersion.indexOf('-')));
+            String version = bukkitVersion.substring(0, bukkitVersion.indexOf('-'));
+            return matchVersion(version, version);
         }
 
-        private static String matchVersion(String version) {
+        private static String matchVersion(String version, String original) {
 
-            // Paper reports its API version with the build appended (e.g. 26.2.build.91)
-            // which is not part of the Minecraft version and must be removed entirely
-            int buildIndex = version.indexOf(".build");
-            if (buildIndex != -1) {
-                version = version.substring(0, buildIndex);
+            // Paper appends its build to the version (e.g. 26.2.build.91, 26.2.local), which is not
+            // part of the Minecraft version, so everything from the suffix onwards is dropped
+            for (String suffix : PAPER_VERSION_SUFFIXES) {
+                int suffixIndex = version.indexOf(suffix);
+                if (suffixIndex != -1) {
+                    version = version.substring(0, suffixIndex);
+                }
             }
 
             switch (version) {
@@ -448,9 +455,10 @@ public enum MinecraftVersion {
                 case "26.1":
                 case "26.1.1":
                 case "26.1.2":
+                case "26.2":
+                case "26.3":
                     return "R1";
                 case "1.21.3":
-                case "26.2":
                     return "R2";
                 case "1.21.4":
                     return "R3";
@@ -471,24 +479,18 @@ public enum MinecraftVersion {
                     // NOTE: for future compatibility, we will default to the last version minor version
                     // This will definitely have issues on certain versions, but it will save others
                     int lastDot = version.lastIndexOf('.');
-                    // Legacy versions only fall back within a major version (e.g. 1.21.5 to 1.21.4) since
-                    // the major version is the first two parts, but year-based versions carry the major
-                    // version in the first part alone making the second part a fallback candidate as well
-                    boolean legacy = version.startsWith("1.");
-                    if (lastDot != -1 && (!legacy || lastDot != version.indexOf('.'))) {
+                    if (lastDot != -1) { // Has at least 1 dot in the version
                         String patch = version.substring(lastDot + 1);
                         if (StringUtils.isNumeric(patch)) {
                             int previousPatch = Integer.parseInt(patch) - 1;
                             String previousVersion = previousPatch == 0 ?
                                     version.substring(0, lastDot) :
                                     version.substring(0, lastDot + 1) + previousPatch;
-                            Logger.warn("Unknown minor version for " + version +
-                                    " using " + previousVersion + ". Report this if you have issues.");
-                            return matchVersion(previousVersion);
+                            return matchVersion(previousVersion, original);
                         }
                     }
 
-                    throw new UnsupportedOperationException("unknown minor version for " + version);
+                    throw new UnsupportedOperationException("unknown minor version for " + original);
             }
         }
     }
