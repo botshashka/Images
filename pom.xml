@@ -6,7 +6,7 @@
 
     <groupId>com.andavin</groupId>
     <artifactId>images-parent</artifactId>
-    <version>2.5.10</version>
+    <version>2.5.12</version>
     <modules>
         <module>Images-Core</module>
         <module>Images-Common</module>
@@ -57,14 +57,12 @@
                 <module>Images-v1_21_R6</module>
                 <module>Images-v1_21_R7</module>
                 <module>Images-v26_R1</module>
-                <module>Images-v26_R2</module>
             </modules>
         </profile>
         <profile>
             <id>modern</id>
             <modules>
                 <module>Images-v26_R1</module>
-                <module>Images-v26_R2</module>
             </modules>
         </profile>
     </profiles>
