@@ -28,6 +28,8 @@ import org.bukkit.block.BlockFace;
 import org.bukkit.plugin.Plugin;
 
 import java.awt.image.BufferedImage;
+import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -39,6 +41,14 @@ import java.util.Set;
  * {@link #repaint repainted} in place — the item frames and map IDs stay,
  * and only the map pixels that actually changed are sent, to the players
  * currently shown them.
+ * <p>
+ * A live image may also be an animation: several pictures of the same
+ * size, shown in turn. Each picture reaches a player once, when the image
+ * comes into their range; stepping to the next frame afterwards only tells
+ * the item frames which map to hold, a few bytes however large the image.
+ * Every animation steps on one clock, so two animations with the same
+ * timing change frame together, and a player walking up mid-cycle sees the
+ * frame that is showing for everyone else.
  * <p>
  * Every image belongs to the {@link Plugin} that created it. Names are
  * scoped to that owner, so two plugins may both use the name {@code "1"}
@@ -76,8 +86,29 @@ public interface LiveImages {
      * @param image The initial content; width and height should be
      *              multiples of 128 pixels.
      */
+    default void create(Plugin owner, String name, Location location, BlockFace direction,
+                        BufferedImage image) {
+        this.create(owner, name, location, direction, Collections.singletonList(image), 0);
+    }
+
+    /**
+     * Create an animated live image and show it to everyone in range.
+     * <p>
+     * Sized and placed by the first frame, as {@link #create(Plugin, String,
+     * Location, BlockFace, BufferedImage)} is by its image; every other frame
+     * is scaled to the same footprint. A single frame is a still image.
+     *
+     * @param owner The plugin the image belongs to.
+     * @param name The owner's unique name for this image.
+     * @param location The top left block of the image.
+     * @param direction The direction the image faces, out of the wall.
+     * @param frames The pictures to show in turn; at least one, all the
+     *               same size.
+     * @param ticksPerFrame How many ticks each frame shows for; at least 1
+     *                      when there is more than one frame.
+     */
     void create(Plugin owner, String name, Location location, BlockFace direction,
-                BufferedImage image);
+                List<BufferedImage> frames, int ticksPerFrame);
 
     /**
      * Repaint a live image in place.
@@ -88,7 +119,27 @@ public interface LiveImages {
      * @return Whether the name is registered; a repaint that changed
      *         no pixels still answers {@code true}.
      */
-    boolean repaint(Plugin owner, String name, BufferedImage image);
+    default boolean repaint(Plugin owner, String name, BufferedImage image) {
+        return this.repaint(owner, name, Collections.singletonList(image), 0);
+    }
+
+    /**
+     * Repaint a live image in place as an animation, or as a still image
+     * with a single frame.
+     * <p>
+     * The frame count and timing may differ from what the image showed
+     * before, in either direction; the item frames stay where they are.
+     * Only pictures no map holds yet are sent.
+     *
+     * @param owner The plugin the image belongs to.
+     * @param name The name the image was created under.
+     * @param frames The pictures to show in turn, at the image's size; at
+     *               least one.
+     * @param ticksPerFrame How many ticks each frame shows for; at least 1
+     *                      when there is more than one frame.
+     * @return Whether the name is registered.
+     */
+    boolean repaint(Plugin owner, String name, List<BufferedImage> frames, int ticksPerFrame);
 
     /**
      * Remove a live image, despawning it for everyone shown it.

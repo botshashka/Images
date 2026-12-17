@@ -107,6 +107,24 @@ public abstract class MapHelper implements Versioned {
     }
 
     /**
+     * Point an item frame the player has already been shown at a
+     * different map, without sending any pixels.
+     * <p>
+     * One entity data packet: the map's pixels must have reached the
+     * player earlier, through {@link #createMap} or {@link #updateMap}.
+     *
+     * @param player The player whose view of the frame to change.
+     * @param frameId The ID of the item frame.
+     * @param mapId The ID of the map the frame should now hold.
+     * @param location The location of the frame.
+     * @param direction The direction the frame faces.
+     */
+    public static void showMap(Player player, int frameId, int mapId, Location location,
+                               BlockFace direction) {
+        BRIDGE.setFrameMap(player, frameId, mapId, location, direction);
+    }
+
+    /**
      * Transition the given {@link BufferedImage} into
      * bytes that each represent a pixel color.
      *
@@ -180,5 +198,21 @@ public abstract class MapHelper implements Versioned {
     protected void updateMapData(Player player, int mapId, byte[] pixels) {
         throw new UnsupportedOperationException(
                 "repainting maps in place is not supported on this server version");
+    }
+
+    /**
+     * Change which map an item frame the player was shown holds.
+     * Not abstract, for the same reason as {@link #updateMapData}.
+     *
+     * @param player The player whose view of the frame to change.
+     * @param frameId The ID of the item frame.
+     * @param mapId The ID of the map the frame should now hold.
+     * @param location The location of the frame.
+     * @param direction The direction the frame faces.
+     */
+    protected void setFrameMap(Player player, int frameId, int mapId, Location location,
+                               BlockFace direction) {
+        throw new UnsupportedOperationException(
+                "switching a frame's map is not supported on this server version");
     }
 }

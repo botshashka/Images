@@ -180,6 +180,7 @@ public class Images extends JavaPlugin implements Listener {
         Bukkit.getServicesManager().register(LiveImages.class, liveImages,
                 this, ServicePriority.Normal);
         Bukkit.getPluginManager().registerEvents(liveImages, this);
+        Scheduler.repeat(liveImages::tick, 1L, 1L);
 
         // Guarded here rather than within the integration so that none of the
         // classes that reference the BlueMap API are ever loaded without it

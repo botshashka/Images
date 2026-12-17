@@ -118,6 +118,22 @@ class MapHelper extends com.andavin.images.MapHelper {
     }
 
     @Override
+    protected void setFrameMap(Player player, int frameId, int mapId, Location location,
+                               BlockFace direction) {
+        ItemStack item = new ItemStack(Items.FILLED_MAP);
+        item.set(DataComponents.MAP_ID, new MapId(mapId));
+        // A stand-in for the frame the player holds, only to pack its item slot: the packet is
+        // addressed to frameId, so nothing about this entity but that value reaches the client.
+        ItemFrame frame = new ItemFrame(((CraftWorld) player.getWorld()).getHandle(),
+                BlockPos.containing(location.getX(), location.getY(), location.getZ()),
+                CraftBlock.blockFaceToNotch(direction));
+        frame.getEntityData().packDirty();
+        frame.setItem(item, false, false);
+        ((CraftPlayer) player).getHandle().connection.send(
+                new ClientboundSetEntityDataPacket(frameId, frame.getEntityData().packDirty()));
+    }
+
+    @Override
     protected void destroyMap(Player player, int[] frameIds) {
         ((CraftPlayer) player).getHandle().connection.send(new ClientboundRemoveEntitiesPacket(frameIds));
     }

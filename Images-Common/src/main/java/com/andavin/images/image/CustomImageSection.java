@@ -34,7 +34,14 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,6 +51,17 @@ import static com.andavin.images.image.CustomImage.readLocation;
 import static com.andavin.images.image.CustomImage.writeLocation;
 
 /**
+ * One item frame of an image, and the map it shows.
+ * <p>
+ * A section of an animated live image holds one picture per frame of the
+ * animation. Frame 0 is the section's own map: it is what is stored, what
+ * the BlueMap export mirrors and what a picked map copies. Every other
+ * frame whose pixels differ from those before it gets a map of its own,
+ * sent along with frame 0's whenever the section is shown, so switching
+ * frames afterwards only tells the item frame to hold another map. Frames
+ * with identical pixels share a map, so the parts of an animated image
+ * that never change cost nothing to animate.
+ *
  * @since September 20, 2019
  * @author Andavin
  */
@@ -70,11 +88,27 @@ public class CustomImageSection implements Serializable {
      */
     private transient Integer sourceHash;
     transient Set<UUID> shown = ConcurrentHashMap.newKeySet();
+    /**
+     * The map each frame of the animation shows, by frame; {@code null}
+     * while the section shows one picture whatever the frame.
+     */
+    private transient int[] frameMaps;
+    /**
+     * The pixels of every map other than {@link #mapId} that some frame
+     * shows. Never modified once stored, so they may be handed to a packet
+     * without copying.
+     */
+    private transient Map<Integer, byte[]> otherMaps;
+    /** Map IDs this section drew and no frame shows any more, kept to reuse. */
+    private transient Deque<Integer> spareMaps;
+    /** The map the item frame holds, on every client it is shown to. */
+    private transient int holding;
 
     CustomImageSection(Location location, BlockFace direction, int rotation, BufferedImage image) {
         this.rotation = rotation;
         this.frameId = ID_COUNTER.getAndIncrement();
         this.mapId = MapHelper.getNextMapId(location.getWorld());
+        this.holding = this.mapId;
         this.location = location;
         this.direction = direction;
         this.pixels = MapHelper.getPixels(image);
@@ -163,19 +197,6 @@ public class CustomImageSection implements Serializable {
     }
 
     /**
-     * Replace this section's pixels and resend them to everyone the
-     * section is currently shown to.
-     * <p>
-     * The frame and map IDs stay exactly as they are: the only packet
-     * sent is the map data itself, and only when the pixels actually
-     * differ. Players the section is not shown to get nothing and see
-     * the new content when they next come into range.
-     *
-     * @param newPixels The pixels to repaint with; the same 128x128
-     *                  layout that {@link MapHelper#getPixels} produces.
-     * @return Whether anything changed and was sent.
-     */
-    /**
      * Whether this section already holds what source pixels with this hash would paint.
      *
      * @param hash The hash of the source pixels a repaint would quantise.
@@ -194,28 +215,163 @@ public class CustomImageSection implements Serializable {
         this.sourceHash = hash;
     }
 
-    boolean repaint(byte[] newPixels) {
+    /**
+     * Replace the pictures this section shows, one per frame of the
+     * animation, and send whatever changed to everyone it is shown to.
+     * <p>
+     * The item frame and frame 0's map keep their IDs. A frame whose
+     * pixels some map already holds keeps showing that map and costs
+     * nothing; only maps whose pixels actually change are sent. Players
+     * the section is not shown to get nothing now and every map when they
+     * next come into range.
+     * <p>
+     * This does not move the item frame onto another map: which frame is
+     * showing is the clock's business, and {@link #showFrame} applies it.
+     *
+     * @param frames The pixels of each frame, in the 128x128 layout that
+     *               {@link MapHelper#getPixels} produces; at least one.
+     * @return Whether any map's pixels changed and were sent.
+     */
+    synchronized boolean repaint(List<byte[]> frames) {
 
-        byte[] snapshot;
-        synchronized (this) {
+        Map<Integer, byte[]> send = new LinkedHashMap<>();
+        if (!Arrays.equals(this.pixels, frames.get(0))) {
+            System.arraycopy(frames.get(0), 0, this.pixels, 0, this.pixels.length);
+            send.put(this.mapId, this.pixels.clone());
+        }
 
-            if (Arrays.equals(this.pixels, newPixels)) {
-                return false;
+        // Each distinct picture after frame 0 needs a map. One that some map
+        // already holds keeps it, so reordering or adding frames resends
+        // nothing that is already on the clients.
+        int[] maps = new int[frames.size()];
+        maps[0] = this.mapId;
+        Map<Integer, byte[]> previous = this.otherMaps == null
+                ? new LinkedHashMap<Integer, byte[]>() : new LinkedHashMap<>(this.otherMaps);
+        Map<Integer, byte[]> others = new LinkedHashMap<>();
+        List<Integer> unplaced = new ArrayList<>();
+        for (int frame = 1; frame < frames.size(); frame++) {
+
+            byte[] picture = frames.get(frame);
+            int earlier = earlierFrame(frames, frame);
+            if (earlier >= 0) {
+                maps[frame] = maps[earlier];
+                continue;
             }
 
-            System.arraycopy(newPixels, 0, this.pixels, 0, this.pixels.length);
-            snapshot = this.pixels.clone();
+            Integer held = mapHolding(previous, picture);
+            if (held != null) {
+                others.put(held, previous.remove(held));
+                maps[frame] = held;
+            } else {
+                maps[frame] = -1;
+                unplaced.add(frame);
+            }
+        }
+
+        // The rest are new pictures: they take the maps no frame shows any
+        // more before drawing fresh IDs, and their pixels must be sent.
+        Deque<Integer> free = new ArrayDeque<>(previous.keySet());
+        if (this.spareMaps != null) {
+            free.addAll(this.spareMaps);
+        }
+
+        for (int frame : unplaced) {
+
+            Integer spare = free.poll();
+            int map = spare != null ? spare : MapHelper.getNextMapId(this.location.getWorld());
+            byte[] picture = frames.get(frame).clone();
+            others.put(map, picture);
+            send.put(map, picture);
+            maps[frame] = map;
+        }
+
+        boolean still = true;
+        for (int map : maps) {
+            still &= map == this.mapId;
+        }
+
+        this.frameMaps = still ? null : maps;
+        this.otherMaps = others.isEmpty() ? null : others;
+        this.spareMaps = free.isEmpty() ? null : free;
+        // The frame may be holding a map no frame shows any more, or one just
+        // handed to a different picture. Frame 0's map is always valid, so the
+        // frame goes there until the clock picks the right one; show() relies
+        // on the frame never holding a map this section has let go of.
+        boolean release = this.holding != this.mapId
+                && (this.otherMaps == null || !this.otherMaps.containsKey(this.holding)
+                || send.containsKey(this.holding));
+        if (release) {
+            this.holding = this.mapId;
         }
 
         for (UUID id : this.shown) {
 
             Player player = Bukkit.getPlayer(id);
             if (player != null) {
-                MapHelper.updateMap(player, this.mapId, snapshot);
+
+                for (Map.Entry<Integer, byte[]> map : send.entrySet()) {
+                    MapHelper.updateMap(player, map.getKey(), map.getValue());
+                }
+
+                if (release) {
+                    MapHelper.showMap(player, this.frameId, this.mapId, this.location, this.direction);
+                }
             }
         }
 
-        return true;
+        return !send.isEmpty();
+    }
+
+    /** The first frame before this one with the same pixels, or -1. */
+    private static int earlierFrame(List<byte[]> frames, int frame) {
+
+        for (int earlier = 0; earlier < frame; earlier++) {
+
+            if (Arrays.equals(frames.get(earlier), frames.get(frame))) {
+                return earlier;
+            }
+        }
+
+        return -1;
+    }
+
+    /** The map among these that already holds exactly this picture, or null. */
+    private static Integer mapHolding(Map<Integer, byte[]> maps, byte[] picture) {
+
+        for (Map.Entry<Integer, byte[]> map : maps.entrySet()) {
+
+            if (Arrays.equals(map.getValue(), picture)) {
+                return map.getKey();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Have the item frame hold this frame's map, on every client it is
+     * shown to. Free when the frame already holds it, which is every frame
+     * of a section whose part of the image does not change.
+     *
+     * @param frame The frame of the animation to show; taken modulo the
+     *              number of frames this section holds.
+     */
+    synchronized void showFrame(int frame) {
+
+        int target = this.frameMaps == null ? this.mapId
+                : this.frameMaps[frame % this.frameMaps.length];
+        if (target == this.holding) {
+            return;
+        }
+
+        this.holding = target;
+        for (UUID id : this.shown) {
+
+            Player player = Bukkit.getPlayer(id);
+            if (player != null) {
+                MapHelper.showMap(player, this.frameId, target, this.location, this.direction);
+            }
+        }
     }
 
     /**
@@ -223,10 +379,29 @@ public class CustomImageSection implements Serializable {
      *
      * @param player The player to show to.
      */
-    public void show(Player player) {
+    public synchronized void show(Player player) {
 
-        if (this.shown.add(player.getUniqueId())) {
-            MapHelper.createMap(player, this.frameId, this.mapId, this.location, this.direction, this.rotation, this.getPixels());
+        if (!this.shown.add(player.getUniqueId())) {
+            return;
+        }
+
+        // The frame spawns holding whichever map is showing now, and every
+        // other map an animation switches to is sent with it, so that no
+        // switch ever has to wait for pixels.
+        byte[] showing = this.holding == this.mapId ? this.getPixels() : this.otherMaps.get(this.holding);
+        MapHelper.createMap(player, this.frameId, this.holding, this.location, this.direction, this.rotation, showing);
+        if (this.holding != this.mapId) {
+            MapHelper.updateMap(player, this.mapId, this.getPixels());
+        }
+
+        if (this.otherMaps != null) {
+
+            for (Map.Entry<Integer, byte[]> map : this.otherMaps.entrySet()) {
+
+                if (map.getKey() != this.holding) {
+                    MapHelper.updateMap(player, map.getKey(), map.getValue());
+                }
+            }
         }
     }
 
@@ -235,7 +410,7 @@ public class CustomImageSection implements Serializable {
      *
      * @param player The player to hide from.
      */
-    public void hide(Player player) {
+    public synchronized void hide(Player player) {
 
         if (this.shown.remove(player.getUniqueId())) {
             MapHelper.destroyMaps(player, this.frameId);
@@ -252,6 +427,7 @@ public class CustomImageSection implements Serializable {
         this.location = readLocation(in);
         this.frameId = ID_COUNTER.getAndIncrement();
         this.mapId = MapHelper.getNextMapId(location.getWorld());
+        this.holding = this.mapId;
         this.shown = ConcurrentHashMap.newKeySet();
     }
 }

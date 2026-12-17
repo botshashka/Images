@@ -25,6 +25,7 @@ package com.andavin.images;
 
 import com.andavin.images.api.LiveImages;
 import com.andavin.images.image.CustomImage;
+import com.andavin.util.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.block.BlockFace;
@@ -38,6 +39,7 @@ import java.awt.image.BufferedImage;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -55,19 +57,39 @@ import java.util.Set;
  * can be relied on to take them down: an owner that crashes, or that is
  * unloaded by a plugin manager, never gets to clean up after itself, and
  * the frames would otherwise hang in the world with no one repainting them.
+ * <p>
+ * The registry also keeps the clock every animation steps on: one count of
+ * ticks, from which each animated image works out its own frame. Deriving
+ * the frame from a shared count, rather than keeping one per image, is what
+ * keeps animations of the same timing in step with each other.
  *
  * @since August 30, 2026
  */
 public final class LiveImageRegistry implements LiveImages, Listener {
 
     private final Map<Plugin, Map<String, CustomImage>> byOwner = new HashMap<>();
+    private long tick;
+    /** False once this server version turned out unable to switch a frame's map. */
+    private boolean animating = true;
 
     @Override
     public synchronized void create(Plugin owner, String name, Location location,
-                                    BlockFace direction, BufferedImage image) {
+                                    BlockFace direction, List<BufferedImage> frames,
+                                    int ticksPerFrame) {
+
+        if (frames.isEmpty()) {
+            throw new IllegalArgumentException("an image has at least one frame");
+        }
 
         this.remove(owner, name);
-        CustomImage created = new CustomImage(displayName(owner, name), location, direction, image);
+        CustomImage created = new CustomImage(displayName(owner, name), location, direction,
+                frames.get(0));
+        if (frames.size() > 1) {
+            // Painted before anyone is shown it, so the first show sends every frame.
+            created.repaint(frames, ticksPerFrame);
+            created.showFrame(this.tick);
+        }
+
         Images.addLiveImage(created);
         this.byOwner.computeIfAbsent(owner, plugin -> new HashMap<>()).put(name, created);
         for (Player player : Bukkit.getOnlinePlayers()) {
@@ -76,15 +98,54 @@ public final class LiveImageRegistry implements LiveImages, Listener {
     }
 
     @Override
-    public synchronized boolean repaint(Plugin owner, String name, BufferedImage image) {
+    public synchronized boolean repaint(Plugin owner, String name, List<BufferedImage> frames,
+                                        int ticksPerFrame) {
 
         CustomImage existing = this.imagesOf(owner).get(name);
         if (existing == null) {
             return false;
         }
 
-        existing.repaint(image);
+        existing.repaint(frames, ticksPerFrame);
+        // Onto the clock's current frame straight away, and back onto its
+        // only picture if it has stopped animating.
+        this.showFrame(existing);
         return true;
+    }
+
+    /**
+     * One tick of the shared clock: every animated image steps to the frame
+     * that falls on it. Only an image whose frame changes sends anything.
+     */
+    synchronized void tick() {
+
+        this.tick++;
+        for (Map<String, CustomImage> images : this.byOwner.values()) {
+
+            for (CustomImage image : images.values()) {
+
+                if (image.isAnimated()) {
+                    this.showFrame(image);
+                }
+            }
+        }
+    }
+
+    private void showFrame(CustomImage image) {
+
+        if (!this.animating) {
+            return;
+        }
+
+        try {
+            image.showFrame(this.tick);
+        } catch (UnsupportedOperationException e) {
+            // Every image would fail the same way on every tick; say so once
+            // and leave each on the frame it holds.
+            this.animating = false;
+            Logger.warn("Animated images cannot be shown on this server version: {}",
+                    e.getMessage());
+        }
     }
 
     @Override

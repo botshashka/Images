@@ -38,7 +38,9 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.Serializable;
 import java.util.*;
+import java.util.List;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkState;
 import static java.util.Collections.emptySet;
 
@@ -68,6 +70,13 @@ public class CustomImage implements Serializable {
      * plugin's data, which re-registers it on every startup.
      */
     private transient boolean live;
+    /**
+     * How many ticks each frame of an animated live image shows for, or 0
+     * for an image that shows one picture. Never stored: only a live image
+     * animates, and its owner paints it again on every startup.
+     */
+    private transient int ticksPerFrame;
+    private transient int frameCount;
 
     private final UUID creator;
     private String imageName;
@@ -164,20 +173,52 @@ public class CustomImage implements Serializable {
      * @return Whether any section changed.
      */
     public boolean repaint(BufferedImage image) {
+        return this.repaint(Collections.singletonList(image), 0);
+    }
 
+    /**
+     * Repaint this image as an animation: one picture per frame, each shown
+     * for the same number of ticks, in place and without touching its item
+     * frames.
+     * <p>
+     * Every section keeps one map per distinct picture it shows and sends
+     * them all when it is shown, so stepping through the frames afterwards
+     * sends no pixels at all: {@link #showFrame} only tells each frame to
+     * hold another map. Sections whose part of the picture is the same in
+     * every frame stay on one map and never change. A single frame is a
+     * still image, exactly as {@link #repaint(BufferedImage)} paints it.
+     * <p>
+     * Which frame shows is not decided here, so that every animation can
+     * step on one shared clock; call {@link #showFrame} after this.
+     *
+     * @param frames The pictures to show in turn, all scaled to the placed
+     *               footprint; at least one.
+     * @param ticksPerFrame How long each frame shows; at least 1 when there
+     *                      is more than one frame, ignored otherwise.
+     * @return Whether any section changed.
+     */
+    public boolean repaint(List<BufferedImage> frames, int ticksPerFrame) {
+
+        checkArgument(!frames.isEmpty(), "an image has at least one frame");
+        checkArgument(frames.size() == 1 || ticksPerFrame > 0,
+                "an animation shows each frame for at least one tick, not %s", ticksPerFrame);
+        boolean changed = false;
         int[] size = this.placedSize();
         if (size[0] == 0 || this.sections.isEmpty()) {
-            // Nothing is placed to repaint; fall back to a full render.
-            this.rerender(image);
-            return true;
+            // Nothing is placed to repaint; lay out the first frame, then
+            // paint the rest over it as an ordinary repaint would.
+            this.rerender(frames.get(0));
+            size = this.placedSize();
+            changed = true;
         }
 
-        image = resize(image, size[0], size[1]);
+        List<BufferedImage> scaled = new ArrayList<>(frames.size());
+        for (BufferedImage frame : frames) {
+            scaled.add(resize(frame, size[0], size[1]));
+        }
+
         BlockFace[] axes = this.axes();
-        boolean changed = false;
-        // Reused across sections: one frame of source pixels, read to decide whether the
-        // palette pass is worth running at all.
-        int[] source = new int[PIXELS_PER_FRAME * PIXELS_PER_FRAME];
+        int count = scaled.size();
         for (CustomImageSection section : this.sections.values()) {
 
             // Which cell of the grid this section is: its offset from the
@@ -193,27 +234,86 @@ public class CustomImage implements Serializable {
             }
 
             // Quantising is the expensive half of a repaint - a palette match per pixel, 16K
-            // of them per section - and a repaint typically changes one band of a sign and
-            // leaves the rest identical. Comparing the source first skips those outright.
-            image.getRGB(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
-                    PIXELS_PER_FRAME, PIXELS_PER_FRAME, source, 0, PIXELS_PER_FRAME);
-            int hash = Arrays.hashCode(source);
+            // of them per section and frame - and a repaint typically changes one band of a
+            // sign and leaves the rest identical. Comparing the source first skips those
+            // outright, and frames whose source is identical are quantised once.
+            int[][] sources = new int[count][];
+            int[] hashes = new int[count];
+            for (int frame = 0; frame < count; frame++) {
+                sources[frame] = scaled.get(frame).getRGB(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
+                        PIXELS_PER_FRAME, PIXELS_PER_FRAME, null, 0, PIXELS_PER_FRAME);
+                hashes[frame] = Arrays.hashCode(sources[frame]);
+            }
+
+            int hash = Arrays.hashCode(hashes);
             if (section.holdsSource(hash)) {
                 continue;
             }
 
-            byte[] pixels = MapHelper.getPixels(image.getSubimage(
-                    x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
-                    PIXELS_PER_FRAME, PIXELS_PER_FRAME));
+            List<byte[]> pixels = new ArrayList<>(count);
+            for (int frame = 0; frame < count; frame++) {
+                pixels.add(quantised(scaled, sources, pixels, frame, x, y));
+            }
+
             changed |= section.repaint(pixels);
             section.sourcePainted(hash);
         }
 
+        this.frameCount = count;
+        this.ticksPerFrame = count > 1 ? ticksPerFrame : 0;
         if (changed) {
             this.renders++;
         }
 
         return changed;
+    }
+
+    /**
+     * One frame of one section in map colors: the pixels of an earlier frame
+     * with the same source where there is one, so that the parts of an
+     * animation that do not change are quantised once.
+     */
+    private static byte[] quantised(List<BufferedImage> frames, int[][] sources,
+                                    List<byte[]> done, int frame, int x, int y) {
+
+        for (int earlier = 0; earlier < frame; earlier++) {
+
+            if (Arrays.equals(sources[earlier], sources[frame])) {
+                return done.get(earlier);
+            }
+        }
+
+        return MapHelper.getPixels(frames.get(frame).getSubimage(
+                x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME, PIXELS_PER_FRAME, PIXELS_PER_FRAME));
+    }
+
+    /**
+     * Whether this image steps through more than one picture.
+     *
+     * @return Whether the image is animated.
+     */
+    public boolean isAnimated() {
+        return this.ticksPerFrame > 0;
+    }
+
+    /**
+     * Show whichever frame of the animation falls on the given tick of a
+     * clock shared by every animation, so that animations of the same
+     * timing step together however long ago each was painted.
+     * <p>
+     * Costs nothing for a section already showing that frame's map. Call
+     * it for a still image too after a repaint: it puts back the only
+     * picture an image that stopped animating has left.
+     *
+     * @param tick The shared clock's tick.
+     */
+    public void showFrame(long tick) {
+
+        int frame = this.ticksPerFrame > 0
+                ? (int) (tick / this.ticksPerFrame % this.frameCount) : 0;
+        for (CustomImageSection section : this.sections.values()) {
+            section.showFrame(frame);
+        }
     }
 
     /**
@@ -555,9 +655,13 @@ public class CustomImage implements Serializable {
                         across.getModY() * x + down.getModY() * y,
                         across.getModZ() * x + down.getModZ() * y
                 );
-                CustomImageSection section = new CustomImageSection(loc, direction,
-                        rotation, image.getSubimage(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
-                        PIXELS_PER_FRAME, PIXELS_PER_FRAME));
+                BufferedImage cell = image.getSubimage(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
+                        PIXELS_PER_FRAME, PIXELS_PER_FRAME);
+                CustomImageSection section = new CustomImageSection(loc, direction, rotation, cell);
+                // Hashed the way repaint() hashes a one-frame source, so that a first repaint
+                // with the same pixels is recognised and not quantised again.
+                section.sourcePainted(Arrays.hashCode(new int[] { Arrays.hashCode(cell.getRGB(0, 0,
+                        PIXELS_PER_FRAME, PIXELS_PER_FRAME, null, 0, PIXELS_PER_FRAME)) }));
                 this.sections.put(section.getFrameId(), section);
             }
         }
