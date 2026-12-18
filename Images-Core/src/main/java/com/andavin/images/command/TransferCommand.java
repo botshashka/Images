@@ -95,7 +95,8 @@ public final class TransferCommand extends BaseCommand {
 
             player.sendMessage("§aInitializing new database...");
             to.initialize();
-            List<CustomImage> images = Images.getMatchingImages(i -> true);
+            // A live image is never stored: its owner paints it again on every startup
+            List<CustomImage> images = Images.getMatchingImages(i -> !i.isLive());
             images.forEach(image -> image.setId(-1)); // Reset the ID of the image so it can be reset
             player.sendMessage("§aSaving §f" + images.size() + "§a to new database...");
             try {

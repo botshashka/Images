@@ -509,6 +509,22 @@ public class Images extends JavaPlugin implements Listener {
     }
 
     /**
+     * The name of the plugin that draws the given live image.
+     *
+     * @param image The image to look up.
+     * @return The owning plugin's name, or empty when the image is not
+     *         live or no plugin holds it.
+     */
+    public static Optional<String> liveOwner(CustomImage image) {
+
+        if (!image.isLive() || liveImages == null) {
+            return Optional.empty();
+        }
+
+        return liveImages.ownerOf(image).map(Plugin::getName);
+    }
+
+    /**
      * Remove the given {@link CustomImage} from the image
      * storage and delete it from the database.
      *

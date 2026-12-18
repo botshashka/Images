@@ -40,7 +40,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
-import static com.andavin.images.image.CustomImage.UNKNOWN_CREATOR;
 import static com.andavin.util.MinecraftVersion.v1_15;
 
 /**
@@ -122,46 +121,36 @@ final class DeleteCommand extends BaseCommand implements Listener {
                 return;
             }
 
-            if (!image.getCreator().equals(UNKNOWN_CREATOR) &&
-                    Images.getInstance().getConfig().getBoolean("permissions.creator-restricted")) {
+            // Only a right click on an image this player may delete is acted on. Anything else
+            // listens again, so the session the action bar still shows keeps working and the
+            // player can go on to click the image they meant.
+            if (action != InteractType.RIGHT_CLICK || !ImageAccess.mayModify(clicker, image)) {
+                this.addDeleteListener(clicker);
+                return;
+            }
 
-                if (!clicker.getUniqueId().equals(image.getCreator()) &&
-                        !clicker.hasPermission("images.restricted.bypass")) {
-                    clicker.sendMessage("§cInsufficient permission to modify that image");
-                    if (entry.locked) {
-                        this.addDeleteListener(clicker);
-                    }
+            Scheduler.async(() -> {
+
+                Entry current = this.deleting.get(id);
+                if (current == null) {
                     return;
                 }
-            }
 
-            if (action == InteractType.RIGHT_CLICK) {
+                boolean removed = Images.removeImage(image);
+                if (removed) {
+                    image.destroy();
+                    clicker.sendMessage("§aImage successfully deleted");
+                } else {
+                    clicker.sendMessage("§cFailed to delete image");
+                }
 
-                Scheduler.async(() -> {
-
-                    Entry current = this.deleting.get(id);
-                    if (current == null) {
-                        return;
-                    }
-
-                    boolean removed = Images.removeImage(image);
-                    if (removed) {
-                        image.destroy();
-                        clicker.sendMessage("§aImage successfully deleted");
-                    } else {
-                        clicker.sendMessage("§cFailed to delete image");
-                    }
-
-                    if (current.locked) {
-                        this.addDeleteListener(clicker);
-                    } else {
-                        this.deleting.remove(id);
-                        CommandSession.end(current.token);
-                    }
-                });
-            } else if (entry.locked) {
-                this.addDeleteListener(clicker);
-            }
+                if (current.locked) {
+                    this.addDeleteListener(clicker);
+                } else {
+                    this.deleting.remove(id);
+                    CommandSession.end(current.token);
+                }
+            });
         });
     }
 

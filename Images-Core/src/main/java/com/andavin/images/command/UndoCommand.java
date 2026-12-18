@@ -89,7 +89,7 @@ final class UndoCommand extends BaseCommand {
                 continue;
             }
 
-            if (!UpdateCommand.hasModifyPermission(player, image)) {
+            if (!ImageAccess.mayModify(player, image)) {
                 failed++;
                 continue;
             }

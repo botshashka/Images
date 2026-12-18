@@ -53,7 +53,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-import static com.andavin.images.image.CustomImage.UNKNOWN_CREATOR;
 import static com.andavin.util.MinecraftVersion.v1_15;
 
 /**
@@ -101,7 +100,7 @@ final class UpdateCommand extends BaseCommand implements Listener {
 
         String imageName = name;
         List<CustomImage> matches = Images.getMatchingImages(
-                img -> img.getImageName().equalsIgnoreCase(imageName));
+                img -> ImageAccess.editable(img) && img.getImageName().equalsIgnoreCase(imageName));
         if (matches.isEmpty()) {
             player.sendMessage("§cNo placed images match§f " + imageName);
             return;
@@ -117,7 +116,7 @@ final class UpdateCommand extends BaseCommand implements Listener {
             int resized = 0;
             for (CustomImage image : matches) {
 
-                if (!hasModifyPermission(player, image)) {
+                if (!ImageAccess.mayModify(player, image)) {
                     failed++;
                     continue;
                 }
@@ -169,7 +168,7 @@ final class UpdateCommand extends BaseCommand implements Listener {
     static void completePlacedImageNames(String prefix, List<String> out) {
 
         Set<String> names = new LinkedHashSet<>();
-        for (CustomImage image : Images.getMatchingImages(img -> true)) {
+        for (CustomImage image : Images.getMatchingImages(ImageAccess::editable)) {
             names.add(image.getImageName());
         }
 
@@ -211,7 +210,7 @@ final class UpdateCommand extends BaseCommand implements Listener {
                 return;
             }
 
-            if (!hasModifyPermission(clicker, image)) {
+            if (!ImageAccess.mayModify(clicker, image)) {
                 CommandSession.end(pending.token);
                 return;
             }
@@ -254,25 +253,6 @@ final class UpdateCommand extends BaseCommand implements Listener {
                 this.updating.containsKey(event.getPlayer().getUniqueId())) {
             CommandSession.cancelActive(event.getPlayer());
         }
-    }
-
-    static boolean hasModifyPermission(Player player, CustomImage image) {
-
-        if (image.getCreator().equals(UNKNOWN_CREATOR)) {
-            return true;
-        }
-
-        if (!Images.getInstance().getConfig().getBoolean("permissions.creator-restricted")) {
-            return true;
-        }
-
-        if (player.getUniqueId().equals(image.getCreator()) ||
-                player.hasPermission("images.restricted.bypass")) {
-            return true;
-        }
-
-        player.sendMessage("§cInsufficient permission to modify that image");
-        return false;
     }
 
     /**

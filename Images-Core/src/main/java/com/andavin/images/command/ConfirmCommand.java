@@ -58,7 +58,8 @@ final class ConfirmCommand extends BaseCommand {
         }
 
         List<CustomImage> matches = Images.getMatchingImages(
-                img -> img.getImageName().equalsIgnoreCase(pending.getOldName()));
+                img -> ImageAccess.editable(img) &&
+                        img.getImageName().equalsIgnoreCase(pending.getOldName()));
         if (matches.isEmpty()) {
             player.sendMessage("§cNo placed images match§f " + pending.getOldName());
             return;

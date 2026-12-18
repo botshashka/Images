@@ -6,6 +6,9 @@ import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * @since July 05, 2020
@@ -38,9 +41,22 @@ final class DeleteNearCommand extends BaseCommand {
         }
 
         Location location = player.getLocation();
-        List<CustomImage> images = Images.getMatchingImages(image -> image.isInRange(location, range));
+        List<CustomImage> nearby = Images.getMatchingImages(image -> image.isInRange(location, range));
+        List<CustomImage> images = nearby.stream().filter(ImageAccess::editable).collect(Collectors.toList());
+        int kept = nearby.size() - images.size();
+        if (kept > 0) {
+            Set<String> owners = nearby.stream()
+                    .filter(image -> !ImageAccess.editable(image))
+                    .map(image -> Images.liveOwner(image).orElse("another plugin"))
+                    .collect(Collectors.toCollection(TreeSet::new));
+            player.sendMessage("§eLeft §f" + kept + "§e image(s) drawn by §f" + String.join(", ", owners) +
+                    "§e; remove those through their plugin");
+        }
+
         if (images.isEmpty()) {
-            player.sendMessage("§cNo images found in range of §f" + range);
+            if (kept == 0) {
+                player.sendMessage("§cNo images found in range of §f" + range);
+            }
             return;
         }
 

@@ -88,7 +88,7 @@ final class ReplaceCommand extends BaseCommand implements Listener {
         }
 
         List<CustomImage> matches = Images.getMatchingImages(
-                img -> img.getImageName().equalsIgnoreCase(oldName));
+                img -> ImageAccess.editable(img) && img.getImageName().equalsIgnoreCase(oldName));
         if (matches.isEmpty()) {
             player.sendMessage("§cNo placed images match§f " + oldName);
             return;
@@ -119,7 +119,7 @@ final class ReplaceCommand extends BaseCommand implements Listener {
             List<Snapshot> snapshots = new ArrayList<>();
             for (CustomImage image : matches) {
 
-                if (!UpdateCommand.hasModifyPermission(player, image)) {
+                if (!ImageAccess.mayModify(player, image)) {
                     failed++;
                     continue;
                 }
@@ -208,7 +208,7 @@ final class ReplaceCommand extends BaseCommand implements Listener {
                 return;
             }
 
-            if (!UpdateCommand.hasModifyPermission(clicker, image)) {
+            if (!ImageAccess.mayModify(clicker, image)) {
                 CommandSession.end(pending.token);
                 return;
             }

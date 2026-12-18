@@ -41,6 +41,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -195,6 +196,25 @@ public final class LiveImageRegistry implements LiveImages, Listener {
         }
 
         this.byOwner.values().removeIf(Map::isEmpty);
+    }
+
+    /**
+     * The plugin that draws the given image, if it is one of the images
+     * this registry holds.
+     *
+     * @param image The image to look up.
+     * @return The owning plugin, or empty for an image no plugin holds.
+     */
+    synchronized Optional<Plugin> ownerOf(CustomImage image) {
+
+        for (Map.Entry<Plugin, Map<String, CustomImage>> entry : this.byOwner.entrySet()) {
+
+            if (entry.getValue().containsValue(image)) {
+                return Optional.of(entry.getKey());
+            }
+        }
+
+        return Optional.empty();
     }
 
     @EventHandler
