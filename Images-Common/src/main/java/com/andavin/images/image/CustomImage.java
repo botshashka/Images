@@ -208,14 +208,9 @@ public class CustomImage implements Serializable {
      */
     public boolean repaintQuantised(List<byte[]> frames, int ticksPerFrame) {
 
-        checkArgument(!frames.isEmpty(), "an image has at least one frame");
-        checkArgument(frames.size() == 1 || ticksPerFrame > 0,
-                "an animation shows each frame for at least one tick, not %s", ticksPerFrame);
         int[] size = this.placedSize();
         checkState(size[0] > 0 && !this.sections.isEmpty(), "nothing is placed to repaint");
-        for (byte[] frame : frames) {
-            checkPixels(frame, size[0], size[1]);
-        }
+        checkFrames(frames, size[0], size[1], ticksPerFrame);
 
         boolean changed = false;
         BlockFace[] axes = this.axes();
@@ -261,6 +256,22 @@ public class CustomImage implements Serializable {
         }
 
         return new int[] { x, y };
+    }
+
+    /**
+     * Fails unless these frames can be painted on an image this many frames
+     * wide and tall: at least one, each the right size, and a frame time of
+     * at least a tick when there is more than one. Public so a caller about
+     * to replace an image can ask before it takes the old one down.
+     */
+    public static void checkFrames(List<byte[]> frames, int width, int height, int ticksPerFrame) {
+
+        checkArgument(!frames.isEmpty(), "an image has at least one frame");
+        checkArgument(frames.size() == 1 || ticksPerFrame > 0,
+                "an animation shows each frame for at least one tick, not %s", ticksPerFrame);
+        for (byte[] frame : frames) {
+            checkPixels(frame, width, height);
+        }
     }
 
     /**

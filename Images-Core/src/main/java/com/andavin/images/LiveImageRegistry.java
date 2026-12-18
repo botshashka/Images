@@ -76,10 +76,8 @@ public final class LiveImageRegistry implements LiveImages, Listener {
                                              BlockFace direction, int width, int height,
                                              List<byte[]> frames, int ticksPerFrame) {
 
-        if (frames.isEmpty()) {
-            throw new IllegalArgumentException("an image has at least one frame");
-        }
-
+        // Checked before the old image is taken down, so a bad call leaves it standing.
+        CustomImage.checkFrames(frames, width, height, ticksPerFrame);
         this.remove(owner, name);
         CustomImage created = new CustomImage(displayName(owner, name), location, direction,
                 width, height, frames.get(0));
