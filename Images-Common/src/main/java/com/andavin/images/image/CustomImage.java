@@ -182,143 +182,23 @@ public class CustomImage implements Serializable {
     }
 
     /**
-     * Repaint this image from the given {@link BufferedImage} without
-     * touching its item frames.
-     * <p>
-     * Where {@link #rerender(BufferedImage)} destroys every section and
-     * spawns new frames with new map IDs, this keeps all of them and sends
-     * one map data packet per section whose pixels actually changed, to the
-     * players those sections are currently shown to. A one-band change to a
-     * tall image costs one packet; an identical image costs nothing at all.
-     * <p>
-     * The render count is bumped whenever anything changed, so consumers
-     * mirroring the pixels (the BlueMap export) see the repaint too.
-     *
-     * @param image The image to repaint from; scaled to the placed footprint.
-     * @return Whether any section changed.
-     */
-    public boolean repaint(BufferedImage image) {
-        return this.repaint(Collections.singletonList(image), 0);
-    }
-
-    /**
-     * Repaint this image as an animation: one picture per frame, each shown
-     * for the same number of ticks, in place and without touching its item
-     * frames.
-     * <p>
-     * Every section keeps one map per distinct picture it shows and sends
-     * them all when it is shown, so stepping through the frames afterwards
-     * sends no pixels at all: {@link #showFrame} only tells each frame to
-     * hold another map. Sections whose part of the picture is the same in
-     * every frame stay on one map and never change. A single frame is a
-     * still image, exactly as {@link #repaint(BufferedImage)} paints it.
-     * <p>
-     * Which frame shows is not decided here, so that every animation can
-     * step on one shared clock; call {@link #showFrame} after this.
-     *
-     * @param frames The pictures to show in turn, all scaled to the placed
-     *               footprint; at least one.
-     * @param ticksPerFrame How long each frame shows; at least 1 when there
-     *                      is more than one frame, ignored otherwise.
-     * @return Whether any section changed.
-     */
-    public boolean repaint(List<BufferedImage> frames, int ticksPerFrame) {
-
-        checkArgument(!frames.isEmpty(), "an image has at least one frame");
-        checkArgument(frames.size() == 1 || ticksPerFrame > 0,
-                "an animation shows each frame for at least one tick, not %s", ticksPerFrame);
-        boolean changed = false;
-        int[] size = this.placedSize();
-        if (size[0] == 0 || this.sections.isEmpty()) {
-            // Nothing is placed to repaint; lay out the first frame, then
-            // paint the rest over it as an ordinary repaint would.
-            this.rerender(frames.get(0));
-            size = this.placedSize();
-            changed = true;
-        }
-
-        List<BufferedImage> scaled = new ArrayList<>(frames.size());
-        for (BufferedImage frame : frames) {
-            scaled.add(resize(frame, size[0], size[1]));
-        }
-
-        BlockFace[] axes = this.axes();
-        int count = scaled.size();
-        for (CustomImageSection section : this.sections.values()) {
-
-            int[] cell = this.cellOf(section, axes, size);
-            if (cell == null) {
-                continue;
-            }
-
-            int x = cell[0], y = cell[1];
-
-            // Quantising is the expensive half of a repaint - a palette match per pixel, 16K
-            // of them per section and frame - and a repaint typically changes one band of a
-            // sign and leaves the rest identical. Comparing the source first skips those
-            // outright; a frame whose source some frame was already painted from reuses its
-            // pixels; and frames whose source is identical are quantised once.
-            int[][] sources = new int[count][];
-            int[] hashes = new int[count];
-            for (int frame = 0; frame < count; frame++) {
-                sources[frame] = scaled.get(frame).getRGB(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
-                        PIXELS_PER_FRAME, PIXELS_PER_FRAME, null, 0, PIXELS_PER_FRAME);
-                hashes[frame] = Arrays.hashCode(sources[frame]);
-            }
-
-            if (section.holdsSource(hashes)) {
-                continue;
-            }
-
-            List<byte[]> pixels = new ArrayList<>(count);
-            for (int frame = 0; frame < count; frame++) {
-                byte[] held = section.paintedFrom(hashes[frame]);
-                pixels.add(held != null ? held : quantised(scaled, sources, pixels, frame, x, y));
-            }
-
-            changed |= section.repaint(pixels);
-            section.sourcePainted(hashes);
-        }
-
-        this.frameCount = count;
-        this.ticksPerFrame = count > 1 ? ticksPerFrame : 0;
-        if (changed) {
-            this.renders++;
-        }
-
-        return changed;
-    }
-
-    /**
-     * One frame of one section in map colors: the pixels of an earlier frame
-     * with the same source where there is one, so that the parts of an
-     * animation that do not change are quantised once.
-     */
-    private static byte[] quantised(List<BufferedImage> frames, int[][] sources,
-                                    List<byte[]> done, int frame, int x, int y) {
-
-        for (int earlier = 0; earlier < frame; earlier++) {
-
-            if (Arrays.equals(sources[earlier], sources[frame])) {
-                return done.get(earlier);
-            }
-        }
-
-        return MapHelper.getPixels(frames.get(frame).getSubimage(
-                x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME, PIXELS_PER_FRAME, PIXELS_PER_FRAME));
-    }
-
-    /**
      * Repaint this image from pixels already in map colors, one array per
      * frame of the animation, in place and without touching its item frames.
      * <p>
-     * The same repaint as {@link #repaint(List, int)} with the quantising
-     * left to the caller, which is the expensive half: what remains is
-     * cutting each frame into its sections and comparing them with what
-     * every section already holds, so only maps whose pixels changed are
-     * sent. Nothing is scaled, so every frame must be at the placed size.
+     * The quantising is left to the caller, which is the expensive half:
+     * what remains is cutting each frame into its sections and comparing
+     * them with what every section already holds, so only maps whose pixels
+     * changed are sent, to the players those sections are shown to. Nothing
+     * is scaled, so every frame must be at the placed size.
      * <p>
-     * As with the other repaint, call {@link #showFrame} after this.
+     * Every section keeps one map per distinct picture it shows and sends
+     * them all when it is shown, so stepping through the frames afterwards
+     * sends no pixels at all. Which frame shows is not decided here, so that
+     * every animation can step on one shared clock; call {@link #showFrame}
+     * after this.
+     * <p>
+     * The render count is bumped whenever anything changed, so consumers
+     * mirroring the pixels (the BlueMap export) see the repaint too.
      *
      * @param frames The map color of every pixel of each frame, row by row,
      *               at the placed size; at least one.
@@ -352,10 +232,6 @@ public class CustomImage implements Serializable {
             }
 
             changed |= section.repaint(pixels);
-            // What the section was last quantised from no longer describes
-            // what it holds, so a later repaint from pictures must not
-            // trust it to skip anything.
-            section.forgetSource();
         }
 
         this.frameCount = frames.size();
@@ -752,13 +628,7 @@ public class CustomImage implements Serializable {
 
             BufferedImage cell = scaled.getSubimage(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
                     PIXELS_PER_FRAME, PIXELS_PER_FRAME);
-            CustomImageSection section = new CustomImageSection(loc, direction, rotation, cell);
-            // Hashed the way repaint() hashes a frame's source, so that a first repaint
-            // with the same pixels - an animated image's frame 0 among them - is
-            // recognised and not quantised again.
-            section.sourcePainted(new int[] { Arrays.hashCode(cell.getRGB(0, 0,
-                    PIXELS_PER_FRAME, PIXELS_PER_FRAME, null, 0, PIXELS_PER_FRAME)) });
-            return section;
+            return new CustomImageSection(loc, direction, rotation, cell);
         });
     }
 

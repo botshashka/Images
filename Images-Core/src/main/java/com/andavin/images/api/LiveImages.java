@@ -27,8 +27,6 @@ import org.bukkit.Location;
 import org.bukkit.block.BlockFace;
 import org.bukkit.plugin.Plugin;
 
-import java.awt.image.BufferedImage;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -38,7 +36,7 @@ import java.util.Set;
  * A live image is rendered by its owner from data that owner holds, so
  * this plugin never stores its pixels: it is registered again, with fresh
  * content, every time the owning plugin starts. In exchange it can be
- * {@link #repaint repainted} in place — the item frames and map IDs stay,
+ * {@link #repaintQuantised repainted} in place — the item frames and map IDs stay,
  * and only the map pixels that actually changed are sent, to the players
  * currently shown them.
  * <p>
@@ -58,7 +56,7 @@ import java.util.Set;
  * <p>
  * <b>Call these on the server's main thread.</b> Creating an image spawns
  * item frames and reads the player list; removing one despawns them. Only
- * the rendering that produces the {@link BufferedImage} is safe to do off
+ * the rendering and quantising that produce the pixels are safe to do off
  * the main thread.
  * <p>
  * Obtained through the Bukkit {@code ServicesManager}:
@@ -71,59 +69,22 @@ import java.util.Set;
 public interface LiveImages {
 
     /**
-     * Create a live image and show it to everyone in range.
+     * Create a live image and show it to everyone in range, from pictures
+     * already in map colors.
      * <p>
-     * The image's size in frames is taken from the pixels: a 128x512
-     * image is one frame wide and four tall, hanging down and across
-     * from the given location by the same layout rules as any other
-     * image. A name this owner has already registered is replaced,
-     * frames and all, which is what re-registering on startup wants.
-     *
-     * @param owner The plugin the image belongs to.
-     * @param name The owner's unique name for this image.
-     * @param location The top left block of the image.
-     * @param direction The direction the image faces, out of the wall.
-     * @param image The initial content; width and height should be
-     *              multiples of 128 pixels.
-     */
-    default void create(Plugin owner, String name, Location location, BlockFace direction,
-                        BufferedImage image) {
-        this.create(owner, name, location, direction, Collections.singletonList(image), 0);
-    }
-
-    /**
-     * Create an animated live image and show it to everyone in range.
-     * <p>
-     * Sized and placed by the first frame, as {@link #create(Plugin, String,
-     * Location, BlockFace, BufferedImage)} is by its image; every other frame
-     * is scaled to the same footprint. A single frame is a still image.
-     *
-     * @param owner The plugin the image belongs to.
-     * @param name The owner's unique name for this image.
-     * @param location The top left block of the image.
-     * @param direction The direction the image faces, out of the wall.
-     * @param frames The pictures to show in turn; at least one, all the
-     *               same size.
-     * @param ticksPerFrame How many ticks each frame shows for; at least 1
-     *                      when there is more than one frame.
-     */
-    void create(Plugin owner, String name, Location location, BlockFace direction,
-                List<BufferedImage> frames, int ticksPerFrame);
-
-    /**
-     * Create a live image from pictures already in map colors, and show it
-     * to everyone in range.
-     * <p>
-     * The same image as {@link #create(Plugin, String, Location, BlockFace,
-     * List, int)} makes, with the quantising done by the caller. That is the
-     * expensive part of showing a picture on a map - a palette match per
-     * pixel - and the only part that needs nothing from the server, so an
-     * owner rendering off the main thread can do it there too, and leave
-     * the main thread only the item frames and the packets.
+     * The caller does the quantising. That is the expensive part of showing
+     * a picture on a map - a palette match per pixel - and the only part
+     * that needs nothing from the server, so an owner rendering off the main
+     * thread does it there too, and leaves the main thread only the item
+     * frames and the packets.
      * <p>
      * The pixels are the map's palette indices, row by row, as
      * {@link org.bukkit.map.MapPalette#imageToBytes} produces them: each
      * frame {@code width * 128} pixels across and {@code height * 128} down.
+     * The image hangs down and across from the given location by the same
+     * layout rules as any other image. A name this owner has already
+     * registered is replaced, frames and all, which is what re-registering on
+     * startup wants. A single frame is a still image.
      *
      * @param owner The plugin the image belongs to.
      * @param name The owner's unique name for this image.
@@ -143,10 +104,11 @@ public interface LiveImages {
      * Repaint a live image in place from pictures already in map colors,
      * as an animation or, with a single frame, a still image.
      * <p>
-     * As {@link #repaint(Plugin, String, List, int)} does, with the
-     * quantising done by the caller: each frame is cut into its sections
-     * and compared with what those sections hold, and only maps whose
-     * pixels changed are sent. The pixels are laid out as
+     * Each frame is cut into its sections and compared with what those
+     * sections hold, and only maps whose pixels changed are sent, to the
+     * players currently shown them. The frame count and timing may differ
+     * from what the image showed before, in either direction; the item
+     * frames stay where they are. The pixels are laid out as
      * {@link #createQuantised} takes them, at the image's size.
      *
      * @param owner The plugin the image belongs to.
@@ -155,40 +117,10 @@ public interface LiveImages {
      *               image's size; at least one.
      * @param ticksPerFrame How many ticks each frame shows for; at least 1
      *                      when there is more than one frame.
-     * @return Whether the name is registered.
+     * @return Whether the name is registered; a repaint that changed no
+     *         pixels still answers {@code true}.
      */
     boolean repaintQuantised(Plugin owner, String name, List<byte[]> frames, int ticksPerFrame);
-
-    /**
-     * Repaint a live image in place.
-     *
-     * @param owner The plugin the image belongs to.
-     * @param name The name the image was created under.
-     * @param image The new content, at the same size.
-     * @return Whether the name is registered; a repaint that changed
-     *         no pixels still answers {@code true}.
-     */
-    default boolean repaint(Plugin owner, String name, BufferedImage image) {
-        return this.repaint(owner, name, Collections.singletonList(image), 0);
-    }
-
-    /**
-     * Repaint a live image in place as an animation, or as a still image
-     * with a single frame.
-     * <p>
-     * The frame count and timing may differ from what the image showed
-     * before, in either direction; the item frames stay where they are.
-     * Only pictures no map holds yet are sent.
-     *
-     * @param owner The plugin the image belongs to.
-     * @param name The name the image was created under.
-     * @param frames The pictures to show in turn, at the image's size; at
-     *               least one.
-     * @param ticksPerFrame How many ticks each frame shows for; at least 1
-     *                      when there is more than one frame.
-     * @return Whether the name is registered.
-     */
-    boolean repaint(Plugin owner, String name, List<BufferedImage> frames, int ticksPerFrame);
 
     /**
      * Remove a live image, despawning it for everyone shown it.
@@ -198,13 +130,6 @@ public interface LiveImages {
      * @return Whether the name was registered.
      */
     boolean remove(Plugin owner, String name);
-
-    /**
-     * @param owner The plugin the image belongs to.
-     * @param name The name to look for.
-     * @return Whether this owner has an image under this name.
-     */
-    boolean exists(Plugin owner, String name);
 
     /**
      * @param owner The plugin to list the images of.

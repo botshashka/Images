@@ -35,7 +35,6 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.Plugin;
 
-import java.awt.image.BufferedImage;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -71,27 +70,6 @@ public final class LiveImageRegistry implements LiveImages, Listener {
     private long tick;
     /** False once this server version turned out unable to switch a frame's map. */
     private boolean animating = true;
-
-    @Override
-    public synchronized void create(Plugin owner, String name, Location location,
-                                    BlockFace direction, List<BufferedImage> frames,
-                                    int ticksPerFrame) {
-
-        if (frames.isEmpty()) {
-            throw new IllegalArgumentException("an image has at least one frame");
-        }
-
-        this.remove(owner, name);
-        CustomImage created = new CustomImage(displayName(owner, name), location, direction,
-                frames.get(0));
-        if (frames.size() > 1) {
-            // Painted before anyone is shown it, so the first show sends every frame.
-            created.repaint(frames, ticksPerFrame);
-            created.showFrame(this.tick);
-        }
-
-        this.register(owner, name, created);
-    }
 
     @Override
     public synchronized void createQuantised(Plugin owner, String name, Location location,
@@ -136,22 +114,6 @@ public final class LiveImageRegistry implements LiveImages, Listener {
         for (Player player : Bukkit.getOnlinePlayers()) {
             created.refresh(player, player.getLocation());
         }
-    }
-
-    @Override
-    public synchronized boolean repaint(Plugin owner, String name, List<BufferedImage> frames,
-                                        int ticksPerFrame) {
-
-        CustomImage existing = this.imagesOf(owner).get(name);
-        if (existing == null) {
-            return false;
-        }
-
-        existing.repaint(frames, ticksPerFrame);
-        // Onto the clock's current frame straight away, and back onto its
-        // only picture if it has stopped animating.
-        this.showFrame(existing);
-        return true;
     }
 
     /**
@@ -209,11 +171,6 @@ public final class LiveImageRegistry implements LiveImages, Listener {
         Images.removeImage(existing);
         existing.destroy();
         return true;
-    }
-
-    @Override
-    public synchronized boolean exists(Plugin owner, String name) {
-        return this.imagesOf(owner).containsKey(name);
     }
 
     @Override

@@ -38,7 +38,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,13 +80,6 @@ public class CustomImageSection implements Serializable {
 
     private transient Location location;
     private transient int frameId, mapId; // Should not be
-    /**
-     * Hash of the source pixels each frame was last painted from, or null until the
-     * section has been painted at all. Compared before quantising a repaint's source: a
-     * frame whose source matches one of these would quantise to exactly the pixels that
-     * frame already holds.
-     */
-    private transient int[] sourceHashes;
     transient Set<UUID> shown = ConcurrentHashMap.newKeySet();
     /**
      * The map each frame of the animation shows, by frame; {@code null}
@@ -204,64 +196,6 @@ public class CustomImageSection implements Serializable {
                 destination[target + column] = palette[this.pixels[source + column] & 0xFF];
             }
         }
-    }
-
-    /**
-     * Whether this section already holds what sources with these hashes would paint, frame
-     * for frame.
-     *
-     * @param hashes The hash of each frame's source pixels, in frame order.
-     * @return Whether the repaint can be skipped entirely.
-     */
-    synchronized boolean holdsSource(int[] hashes) {
-        return this.sourceHashes != null && Arrays.equals(this.sourceHashes, hashes);
-    }
-
-    /**
-     * The map pixels some frame was last painted with from a source with this hash, so that
-     * a repaint need not quantise it again.
-     *
-     * @param hash The hash of the source pixels a repaint would quantise.
-     * @return The pixels, never to be modified; or null where no frame came from that source.
-     */
-    synchronized byte[] paintedFrom(int hash) {
-
-        if (this.sourceHashes == null) {
-            return null;
-        }
-
-        for (int frame = 0; frame < this.sourceHashes.length; frame++) {
-
-            if (this.sourceHashes[frame] != hash) {
-                continue;
-            }
-
-            int map = this.frameMaps == null ? this.mapId
-                    : this.frameMaps[frame % this.frameMaps.length];
-            // Frame 0's map is written over in place by a repaint, so it is handed out as a
-            // copy; every other map's pixels are never modified once stored.
-            return map == this.mapId ? this.pixels.clone() : this.otherMaps.get(map);
-        }
-
-        return null;
-    }
-
-    /**
-     * Record which source each frame of this section was painted from, once it has been.
-     *
-     * @param hashes The hash of each frame's source pixels, in frame order.
-     */
-    synchronized void sourcePainted(int[] hashes) {
-        this.sourceHashes = hashes.clone();
-    }
-
-    /**
-     * Forget which sources the frames were painted from, once they have been
-     * painted from something else: a repaint from pixels in map colors has no
-     * source to remember.
-     */
-    synchronized void forgetSource() {
-        this.sourceHashes = null;
     }
 
     /**
