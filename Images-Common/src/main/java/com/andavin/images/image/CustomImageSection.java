@@ -106,13 +106,22 @@ public class CustomImageSection implements Serializable {
     private transient int holding;
 
     CustomImageSection(Location location, BlockFace direction, int rotation, BufferedImage image) {
+        this(location, direction, rotation, MapHelper.getPixels(image));
+    }
+
+    /**
+     * A section showing pixels already in map colors.
+     *
+     * @param pixels The 128x128 map colors, row by row; kept, not copied.
+     */
+    CustomImageSection(Location location, BlockFace direction, int rotation, byte[] pixels) {
         this.rotation = rotation;
         this.frameId = ID_COUNTER.getAndIncrement();
         this.mapId = MapHelper.getNextMapId(location.getWorld());
         this.holding = this.mapId;
         this.location = location;
         this.direction = direction;
-        this.pixels = MapHelper.getPixels(image);
+        this.pixels = pixels;
     }
 
     /**
@@ -244,6 +253,15 @@ public class CustomImageSection implements Serializable {
      */
     synchronized void sourcePainted(int[] hashes) {
         this.sourceHashes = hashes.clone();
+    }
+
+    /**
+     * Forget which sources the frames were painted from, once they have been
+     * painted from something else: a repaint from pixels in map colors has no
+     * source to remember.
+     */
+    synchronized void forgetSource() {
+        this.sourceHashes = null;
     }
 
     /**

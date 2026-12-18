@@ -105,6 +105,31 @@ public class CustomImage implements Serializable {
     }
 
     /**
+     * An image whose pixels arrive already in map colors, so that nothing
+     * is quantised here: an owner that renders off the main thread can
+     * convert there too, and leave the main thread only the sections to
+     * lay out and the packets to send.
+     *
+     * @param imageName The name of the image.
+     * @param location The top left block of the image.
+     * @param direction The direction the image faces, out of the wall.
+     * @param width The width of the image in frames.
+     * @param height The height of the image in frames.
+     * @param pixels The map color of every pixel, row by row, {@code width}
+     *               frames of 128 pixels across and {@code height} down.
+     */
+    public CustomImage(String imageName, Location location, BlockFace direction,
+                       int width, int height, byte[] pixels) {
+        this.imageName = imageName;
+        this.direction = direction;
+        this.location = location;
+        this.creator = UNKNOWN_CREATOR;
+        checkPixels(pixels, width, height);
+        this.layOut(width, height, (x, y, loc, rotation) -> new CustomImageSection(
+                loc, direction, rotation, cell(pixels, width, x, y)));
+    }
+
+    /**
      * Get the ID of this image that is used for
      * a database.
      *
@@ -221,17 +246,12 @@ public class CustomImage implements Serializable {
         int count = scaled.size();
         for (CustomImageSection section : this.sections.values()) {
 
-            // Which cell of the grid this section is: its offset from the
-            // anchor along each axis, which is how update() laid them out.
-            Location loc = section.getLocation();
-            int dx = loc.getBlockX() - this.location.getBlockX();
-            int dy = loc.getBlockY() - this.location.getBlockY();
-            int dz = loc.getBlockZ() - this.location.getBlockZ();
-            int x = dx * axes[0].getModX() + dy * axes[0].getModY() + dz * axes[0].getModZ();
-            int y = dx * axes[1].getModX() + dy * axes[1].getModY() + dz * axes[1].getModZ();
-            if (x < 0 || size[0] <= x || y < 0 || size[1] <= y) {
+            int[] cell = this.cellOf(section, axes, size);
+            if (cell == null) {
                 continue;
             }
+
+            int x = cell[0], y = cell[1];
 
             // Quantising is the expensive half of a repaint - a palette match per pixel, 16K
             // of them per section and frame - and a repaint typically changes one band of a
@@ -286,6 +306,113 @@ public class CustomImage implements Serializable {
 
         return MapHelper.getPixels(frames.get(frame).getSubimage(
                 x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME, PIXELS_PER_FRAME, PIXELS_PER_FRAME));
+    }
+
+    /**
+     * Repaint this image from pixels already in map colors, one array per
+     * frame of the animation, in place and without touching its item frames.
+     * <p>
+     * The same repaint as {@link #repaint(List, int)} with the quantising
+     * left to the caller, which is the expensive half: what remains is
+     * cutting each frame into its sections and comparing them with what
+     * every section already holds, so only maps whose pixels changed are
+     * sent. Nothing is scaled, so every frame must be at the placed size.
+     * <p>
+     * As with the other repaint, call {@link #showFrame} after this.
+     *
+     * @param frames The map color of every pixel of each frame, row by row,
+     *               at the placed size; at least one.
+     * @param ticksPerFrame How long each frame shows; at least 1 when there
+     *                      is more than one frame, ignored otherwise.
+     * @return Whether any section changed.
+     */
+    public boolean repaintQuantised(List<byte[]> frames, int ticksPerFrame) {
+
+        checkArgument(!frames.isEmpty(), "an image has at least one frame");
+        checkArgument(frames.size() == 1 || ticksPerFrame > 0,
+                "an animation shows each frame for at least one tick, not %s", ticksPerFrame);
+        int[] size = this.placedSize();
+        checkState(size[0] > 0 && !this.sections.isEmpty(), "nothing is placed to repaint");
+        for (byte[] frame : frames) {
+            checkPixels(frame, size[0], size[1]);
+        }
+
+        boolean changed = false;
+        BlockFace[] axes = this.axes();
+        for (CustomImageSection section : this.sections.values()) {
+
+            int[] cell = this.cellOf(section, axes, size);
+            if (cell == null) {
+                continue;
+            }
+
+            List<byte[]> pixels = new ArrayList<>(frames.size());
+            for (byte[] frame : frames) {
+                pixels.add(cell(frame, size[0], cell[0], cell[1]));
+            }
+
+            changed |= section.repaint(pixels);
+            // What the section was last quantised from no longer describes
+            // what it holds, so a later repaint from pictures must not
+            // trust it to skip anything.
+            section.forgetSource();
+        }
+
+        this.frameCount = frames.size();
+        this.ticksPerFrame = frames.size() > 1 ? ticksPerFrame : 0;
+        if (changed) {
+            this.renders++;
+        }
+
+        return changed;
+    }
+
+    /**
+     * Which cell of the grid a section is, as {@code {x, y}}: its offset
+     * from the anchor along each axis, which is how {@link #layOut} placed
+     * it. Null for a section outside the placed size.
+     */
+    private int[] cellOf(CustomImageSection section, BlockFace[] axes, int[] size) {
+
+        Location loc = section.getLocation();
+        int dx = loc.getBlockX() - this.location.getBlockX();
+        int dy = loc.getBlockY() - this.location.getBlockY();
+        int dz = loc.getBlockZ() - this.location.getBlockZ();
+        int x = dx * axes[0].getModX() + dy * axes[0].getModY() + dz * axes[0].getModZ();
+        int y = dx * axes[1].getModX() + dy * axes[1].getModY() + dz * axes[1].getModZ();
+        if (x < 0 || size[0] <= x || y < 0 || size[1] <= y) {
+            return null;
+        }
+
+        return new int[] { x, y };
+    }
+
+    /**
+     * Fails unless these are the map colors of an image this many frames
+     * wide and tall: one byte per pixel, 128 pixels to a frame each way.
+     */
+    private static void checkPixels(byte[] pixels, int width, int height) {
+        checkArgument(width > 0 && height > 0, "an image is at least one frame each way, not %sx%s",
+                width, height);
+        checkArgument(pixels.length == width * height * PIXELS_PER_FRAME * PIXELS_PER_FRAME,
+                "%s bytes are not the pixels of a %sx%s image", pixels.length, width, height);
+    }
+
+    /**
+     * One section's 128x128 pixels, cut out of the map colors of a whole
+     * image this many frames wide.
+     */
+    private static byte[] cell(byte[] pixels, int width, int x, int y) {
+
+        int stride = width * PIXELS_PER_FRAME;
+        int origin = y * PIXELS_PER_FRAME * stride + x * PIXELS_PER_FRAME;
+        byte[] cell = new byte[PIXELS_PER_FRAME * PIXELS_PER_FRAME];
+        for (int row = 0; row < PIXELS_PER_FRAME; row++) {
+            System.arraycopy(pixels, origin + row * stride, cell, row * PIXELS_PER_FRAME,
+                    PIXELS_PER_FRAME);
+        }
+
+        return cell;
     }
 
     /**
@@ -618,6 +745,47 @@ public class CustomImage implements Serializable {
      */
     private void update(BufferedImage image, int forcedX, int forcedY) {
 
+        int xSections = forcedX > 0 ? forcedX : Math.max(image.getWidth() / PIXELS_PER_FRAME, 1);
+        int ySections = forcedY > 0 ? forcedY : Math.max(image.getHeight() / PIXELS_PER_FRAME, 1);
+        BufferedImage scaled = resize(image, xSections, ySections);
+        this.layOut(xSections, ySections, (x, y, loc, rotation) -> {
+
+            BufferedImage cell = scaled.getSubimage(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
+                    PIXELS_PER_FRAME, PIXELS_PER_FRAME);
+            CustomImageSection section = new CustomImageSection(loc, direction, rotation, cell);
+            // Hashed the way repaint() hashes a frame's source, so that a first repaint
+            // with the same pixels - an animated image's frame 0 among them - is
+            // recognised and not quantised again.
+            section.sourcePainted(new int[] { Arrays.hashCode(cell.getRGB(0, 0,
+                    PIXELS_PER_FRAME, PIXELS_PER_FRAME, null, 0, PIXELS_PER_FRAME)) });
+            return section;
+        });
+    }
+
+    /** Makes the section for one cell of an image's grid. */
+    private interface SectionFactory {
+
+        /**
+         * @param x The cell's column, from the left.
+         * @param y The cell's row, from the top.
+         * @param location Where the cell's item frame hangs.
+         * @param rotation The rotation every section of this image shows its map at.
+         * @return The section.
+         */
+        CustomImageSection create(int x, int y, Location location, int rotation);
+    }
+
+    /**
+     * Replace every section of this image with a fresh grid of this size,
+     * each made by the factory, and show it again to everyone it was shown
+     * to.
+     *
+     * @param xSections The width in frames.
+     * @param ySections The height in frames.
+     * @param factory Makes the section for each cell.
+     */
+    private void layOut(int xSections, int ySections, SectionFactory factory) {
+
         int rotation;
         Set<Player> players = this.destroy();
         switch (direction) {
@@ -640,9 +808,6 @@ public class CustomImage implements Serializable {
                 throw new IllegalStateException("Invalid direction " + direction);
         }
 
-        int xSections = forcedX > 0 ? forcedX : Math.max(image.getWidth() / PIXELS_PER_FRAME, 1);
-        int ySections = forcedY > 0 ? forcedY : Math.max(image.getHeight() / PIXELS_PER_FRAME, 1);
-        image = resize(image, xSections, ySections);
         this.xSections = xSections;
         this.ySections = ySections;
         BlockFace[] axes = axes(direction, location);
@@ -656,14 +821,7 @@ public class CustomImage implements Serializable {
                         across.getModY() * x + down.getModY() * y,
                         across.getModZ() * x + down.getModZ() * y
                 );
-                BufferedImage cell = image.getSubimage(x * PIXELS_PER_FRAME, y * PIXELS_PER_FRAME,
-                        PIXELS_PER_FRAME, PIXELS_PER_FRAME);
-                CustomImageSection section = new CustomImageSection(loc, direction, rotation, cell);
-                // Hashed the way repaint() hashes a frame's source, so that a first repaint
-                // with the same pixels - an animated image's frame 0 among them - is
-                // recognised and not quantised again.
-                section.sourcePainted(new int[] { Arrays.hashCode(cell.getRGB(0, 0,
-                        PIXELS_PER_FRAME, PIXELS_PER_FRAME, null, 0, PIXELS_PER_FRAME)) });
+                CustomImageSection section = factory.create(x, y, loc, rotation);
                 this.sections.put(section.getFrameId(), section);
             }
         }

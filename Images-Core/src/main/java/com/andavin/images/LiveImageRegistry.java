@@ -90,6 +90,47 @@ public final class LiveImageRegistry implements LiveImages, Listener {
             created.showFrame(this.tick);
         }
 
+        this.register(owner, name, created);
+    }
+
+    @Override
+    public synchronized void createQuantised(Plugin owner, String name, Location location,
+                                             BlockFace direction, int width, int height,
+                                             List<byte[]> frames, int ticksPerFrame) {
+
+        if (frames.isEmpty()) {
+            throw new IllegalArgumentException("an image has at least one frame");
+        }
+
+        this.remove(owner, name);
+        CustomImage created = new CustomImage(displayName(owner, name), location, direction,
+                width, height, frames.get(0));
+        if (frames.size() > 1) {
+            // Painted before anyone is shown it, so the first show sends every frame.
+            created.repaintQuantised(frames, ticksPerFrame);
+            created.showFrame(this.tick);
+        }
+
+        this.register(owner, name, created);
+    }
+
+    @Override
+    public synchronized boolean repaintQuantised(Plugin owner, String name, List<byte[]> frames,
+                                                 int ticksPerFrame) {
+
+        CustomImage existing = this.imagesOf(owner).get(name);
+        if (existing == null) {
+            return false;
+        }
+
+        existing.repaintQuantised(frames, ticksPerFrame);
+        this.showFrame(existing);
+        return true;
+    }
+
+    /** Adds a created image to the registry and shows it to everyone in range. */
+    private void register(Plugin owner, String name, CustomImage created) {
+
         Images.addLiveImage(created);
         this.byOwner.computeIfAbsent(owner, plugin -> new HashMap<>()).put(name, created);
         for (Player player : Bukkit.getOnlinePlayers()) {
